@@ -1,0 +1,243 @@
+import ExcelJS from 'exceljs';
+import type { ReportRow } from '../types/report';
+import { buildExportFilename, formatDisplayDate } from './reportLogic';
+
+export interface ExcelExportInput {
+  branchName: string;
+  className: string;
+  sessionDate: string;
+  startTime: string;
+  rows: ReportRow[];
+}
+
+const FONT_NAME = 'Times New Roman';
+
+const THIN_BORDER: Partial<ExcelJS.Border> = {
+  style: 'thin',
+  color: { argb: 'FF1E293B' },
+};
+
+const FULL_THIN_BORDERS: Partial<ExcelJS.Borders> = {
+  top: THIN_BORDER,
+  left: THIN_BORDER,
+  bottom: THIN_BORDER,
+  right: THIN_BORDER,
+};
+
+function sanitizeSheetName(raw: string): string {
+  const cleaned = raw.replace(/[\\/*?:[\]]/g, ' ').trim();
+  return (cleaned || 'Bao cao').slice(0, 31);
+}
+
+export async function exportReportToExcel(input: ExcelExportInput): Promise<string> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Trung tâm Việt Bắc';
+  workbook.created = new Date();
+
+  const sheetName = sanitizeSheetName(`KQH ${input.className}`);
+  const worksheet = workbook.addWorksheet(sheetName, {
+    views: [{ showGridLines: true }],
+  });
+
+  // Row 1 & Row 2: Merged title block across A..G, yellow background, bold red text, centered
+  worksheet.mergeCells('A1:G1');
+  worksheet.mergeCells('A2:G2');
+
+  const titleCell = worksheet.getCell('A1');
+  titleCell.value = `KẾT QUẢ HỌC LỚP ${input.className.toUpperCase()}`;
+  titleCell.font = {
+    name: FONT_NAME,
+    size: 14,
+    bold: true,
+    color: { argb: 'FFDC2626' },
+  };
+  titleCell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFFEF08A' },
+  };
+  titleCell.alignment = {
+    horizontal: 'center',
+    vertical: 'middle',
+  };
+
+  const dateCell = worksheet.getCell('A2');
+  dateCell.value = `NGÀY ${formatDisplayDate(input.sessionDate)}`;
+  dateCell.font = {
+    name: FONT_NAME,
+    size: 12,
+    bold: true,
+    color: { argb: 'FFDC2626' },
+  };
+  dateCell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFFEF08A' },
+  };
+  dateCell.alignment = {
+    horizontal: 'center',
+    vertical: 'middle',
+  };
+
+  for (let col = 1; col <= 7; col++) {
+    worksheet.getCell(1, col).border = {
+      top: THIN_BORDER,
+      left: col === 1 ? THIN_BORDER : undefined,
+      right: col === 7 ? THIN_BORDER : undefined,
+    };
+    worksheet.getCell(2, col).border = {
+      bottom: THIN_BORDER,
+      left: col === 1 ? THIN_BORDER : undefined,
+      right: col === 7 ? THIN_BORDER : undefined,
+    };
+  }
+
+  worksheet.getRow(1).height = 26;
+  worksheet.getRow(2).height = 22;
+
+  // Row 3: Column headers with mint green background, bold text, centered, autofilter
+  const headers = [
+    'STT',
+    'HỌ VÀ TÊN',
+    'ĐIỂM KT',
+    'NHẬN XÉT BÀI TẬP',
+    'HỌC BÙ',
+    'TĂNG CƯỜNG',
+    'GHI CHÚ',
+  ];
+
+  const headerRow = worksheet.getRow(3);
+  headerRow.values = headers;
+  headerRow.height = 26;
+
+  for (let col = 1; col <= 7; col++) {
+    const cell = headerRow.getCell(col);
+    cell.font = {
+      name: FONT_NAME,
+      size: 11,
+      bold: true,
+      color: { argb: 'FF0F172A' },
+    };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFC8F7DC' },
+    };
+    cell.alignment = {
+      horizontal: 'center',
+      vertical: 'middle',
+      wrapText: true,
+    };
+    cell.border = FULL_THIN_BORDERS;
+  }
+
+  // Enable Excel AutoFilter on the header row (A3:G3 or full table range)
+  const lastRowNumber = Math.max(3, 3 + input.rows.length);
+  worksheet.autoFilter = {
+    from: { row: 3, column: 1 },
+    to: { row: lastRowNumber, column: 7 },
+  };
+
+  // Data rows starting at row 4
+  let maxNameLen = 22;
+  let maxRemarkLen = 28;
+
+  input.rows.forEach((row, index) => {
+    const excelRow = worksheet.getRow(4 + index);
+    const scoreValue: string | number =
+      row.scoreDisplay === 'Nghỉ'
+        ? 'Nghỉ'
+        : row.rawScore !== null
+          ? row.rawScore
+          : '';
+
+    excelRow.values = [
+      row.stt,
+      row.fullName,
+      scoreValue,
+      row.remark,
+      row.makeupSchedule,
+      row.reinforcementSchedule,
+      row.note,
+    ];
+
+    maxNameLen = Math.max(maxNameLen, row.fullName.length + 4);
+    maxRemarkLen = Math.max(maxRemarkLen, Math.min(48, (row.remark || '').length + 4));
+
+    const sttCell = excelRow.getCell(1);
+    sttCell.font = { name: FONT_NAME, size: 11 };
+    sttCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const nameCell = excelRow.getCell(2);
+    nameCell.font = { name: FONT_NAME, size: 11, bold: true };
+    nameCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+
+    const scoreCell = excelRow.getCell(3);
+    scoreCell.font = {
+      name: FONT_NAME,
+      size: 11,
+      bold: row.scoreDisplay === 'Nghỉ',
+      color: row.scoreDisplay === 'Nghỉ' ? { argb: 'FFDC2626' } : { argb: 'FF0F172A' },
+    };
+    scoreCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const remarkCell = excelRow.getCell(4);
+    remarkCell.font = { name: FONT_NAME, size: 11 };
+    remarkCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+
+    const makeupCell = excelRow.getCell(5);
+    makeupCell.font = { name: FONT_NAME, size: 11, bold: true };
+    makeupCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const reinforcementCell = excelRow.getCell(6);
+    reinforcementCell.font = { name: FONT_NAME, size: 11, bold: true };
+    reinforcementCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const noteCell = excelRow.getCell(7);
+    noteCell.font = { name: FONT_NAME, size: 11 };
+    noteCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+
+    for (let col = 1; col <= 7; col++) {
+      excelRow.getCell(col).border = FULL_THIN_BORDERS;
+    }
+
+    const estimatedLines = Math.max(
+      1,
+      Math.ceil((row.remark || '').length / 34),
+    );
+    excelRow.height = Math.max(22, estimatedLines * 16 + 6);
+  });
+
+  worksheet.columns = [
+    { key: 'stt', width: 7 },
+    { key: 'fullName', width: Math.min(36, maxNameLen) },
+    { key: 'score', width: 13 },
+    { key: 'remark', width: Math.min(48, maxRemarkLen) },
+    { key: 'makeup', width: 22 },
+    { key: 'reinforcement', width: 22 },
+    { key: 'note', width: 20 },
+  ];
+
+  const filename = buildExportFilename(
+    input.branchName,
+    input.className,
+    input.sessionDate,
+    input.startTime,
+  );
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return filename;
+}

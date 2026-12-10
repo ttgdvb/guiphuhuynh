@@ -1,0 +1,315 @@
+import { useState } from 'react';
+import { AlertTriangle, FileSpreadsheet, Search, X } from 'lucide-react';
+import {
+  buildExportFilename,
+  formatDisplayDate,
+  formatTimeRange,
+} from '../lib/reportLogic';
+import type {
+  AttendanceResponse,
+  Branch,
+  ClassSession,
+  ReportRow,
+} from '../types/report';
+
+interface ReportPreviewSheetProps {
+  branch: Branch | null;
+  session: ClassSession | null;
+  attendance: AttendanceResponse | null;
+  attendanceLoading: boolean;
+  attendanceError: string | null;
+  rows: ReportRow[];
+  onToggleReinforcement: (studentId: number, currentValue: boolean) => void;
+  onRetryAttendance: () => void;
+}
+
+export function ReportPreviewSheet({
+  branch,
+  session,
+  attendance,
+  attendanceLoading,
+  attendanceError,
+  rows,
+  onToggleReinforcement,
+  onRetryAttendance,
+}: ReportPreviewSheetProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+
+  if (!session) {
+    return (
+      <div className="flex-1 bg-white border border-slate-200 rounded-xl p-10 flex flex-col items-center justify-center text-center min-h-[480px]">
+        <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mb-4">
+          <FileSpreadsheet className="w-6 h-6" aria-hidden="true" />
+        </div>
+        <h2 className="text-base font-semibold text-slate-900">
+          Chưa chọn buổi học để xem trước
+        </h2>
+        <p className="mt-1.5 text-sm text-slate-500 max-w-md">
+          Hãy chọn ngày, cơ sở và lớp học ở cột bên trái để tải danh sách học sinh, điểm kiểm tra, nhận xét và lịch học bù/tăng cường.
+        </p>
+      </div>
+    );
+  }
+
+  if (attendanceLoading) {
+    return (
+      <div className="flex-1 bg-white border border-slate-200 rounded-xl p-6 space-y-4 min-h-[480px]">
+        <div className="h-6 w-2/3 bg-slate-100 rounded animate-pulse" />
+        <div className="h-16 w-full bg-amber-50/70 rounded animate-pulse" />
+        <div className="space-y-2 pt-2">
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <div key={idx} className="h-10 w-full bg-slate-100 rounded animate-pulse" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (attendanceError) {
+    return (
+      <div className="flex-1 bg-white border border-slate-200 rounded-xl p-10 flex flex-col items-center justify-center text-center min-h-[480px]">
+        <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mb-4">
+          <AlertTriangle className="w-6 h-6" aria-hidden="true" />
+        </div>
+        <h2 className="text-base font-semibold text-slate-900">
+          Không thể tải bảng điểm danh
+        </h2>
+        <p className="mt-1.5 text-sm text-red-700 max-w-md">{attendanceError}</p>
+        <button
+          type="button"
+          onClick={onRetryAttendance}
+          className="mt-4 h-10 px-4 py-2 rounded-lg bg-slate-900 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap"
+        >
+          Tải lại dữ liệu
+        </button>
+      </div>
+    );
+  }
+
+  if (!attendance) {
+    return null;
+  }
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isUnmarked = !attendance.markedAt && !session.markedAt;
+  const totalCount = rows.length;
+  const absentCount = rows.filter((r) => r.statusCode === 'P' || r.statusCode === 'K').length;
+  const reinforcementCount = rows.filter((r) => Boolean(r.reinforcementSchedule)).length;
+  const presentCount = totalCount - absentCount;
+  const exportFilename = buildExportFilename(
+    branch?.name ?? '',
+    attendance.className || session.className,
+    attendance.date || session.date,
+    session.startTime,
+  );
+
+  return (
+    <div className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+      {/* Contextual session metadata bar (unboxed clean text with typographic separators) */}
+      <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-600">
+              <span className="font-semibold text-slate-900">{branch?.name || 'Cơ sở'}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-slate-900">
+                Lớp {attendance.className || session.className}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular">
+                {formatDisplayDate(attendance.date || session.date)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {session.shiftName} ({formatTimeRange(session.startTime, session.endTime)})
+              </span>
+              {session.isExtra && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-teal-700 font-medium">Ca bù / tăng cường</span>
+                </>
+              )}
+            </div>
+
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
+              <span>Tổng: {totalCount} HS</span>
+              <span aria-hidden="true">·</span>
+              <span>Có mặt: {presentCount}</span>
+              <span aria-hidden="true">·</span>
+              <span>Nghỉ (P/K): {absentCount}</span>
+              <span aria-hidden="true">·</span>
+              <span>Tăng cường: {reinforcementCount}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate max-w-xs sm:max-w-md" title={exportFilename}>
+                Tên file: {exportFilename}
+              </span>
+            </div>
+          </div>
+
+          <div className="relative w-full sm:w-60 shrink-0">
+            <Search
+              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm nhanh tên học sinh..."
+              aria-label="Tìm nhanh tên học sinh"
+              className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Xóa tìm kiếm"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isUnmarked && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              <strong>Chưa chốt điểm danh:</strong> Ca học này hiện có trạng thái chưa chốt điểm danh trên hệ thống. Hãy kiểm tra lại số liệu trước khi xuất file Excel.
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Spreadsheet Preview Table */}
+      <div className="overflow-x-auto p-5 bg-slate-50/40 flex-1">
+        {rows.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-lg py-16 text-center text-sm text-slate-500">
+            Ca học này chưa có học sinh nào trong danh sách điểm danh.
+          </div>
+        ) : (
+          <div className="inline-block min-w-full align-middle bg-white border border-slate-400">
+            <table className="min-w-full border-collapse font-sheet text-[15px] text-slate-900">
+              <thead>
+                {/* Merged Title Rows matching Excel template */}
+                <tr>
+                  <th
+                    colSpan={7}
+                    className="bg-[#FEF08A] text-[#DC2626] font-bold text-center py-2.5 px-4 border-b border-slate-400 leading-snug"
+                  >
+                    <div className="text-base tracking-wide">
+                      KẾT QUẢ HỌC LỚP {(attendance.className || session.className).toUpperCase()}
+                    </div>
+                    <div className="text-sm mt-0.5">
+                      NGÀY {formatDisplayDate(attendance.date || session.date)}
+                    </div>
+                  </th>
+                </tr>
+
+                {/* Column Header Row */}
+                <tr className="bg-[#C8F7DC] text-slate-900 font-bold text-[13px]">
+                  <th className="border-t border-r border-b border-slate-400 px-3 py-2 text-center w-14 whitespace-nowrap">
+                    STT
+                  </th>
+                  <th className="border-t border-r border-b border-slate-400 px-3 py-2 text-center min-w-[200px] whitespace-nowrap">
+                    HỌ VÀ TÊN
+                  </th>
+                  <th className="border-t border-r border-b border-slate-400 px-3 py-2 text-center w-28 whitespace-nowrap">
+                    ĐIỂM KT
+                  </th>
+                  <th className="border-t border-r border-b border-slate-400 px-3 py-2 text-center min-w-[230px] whitespace-nowrap">
+                    NHẬN XÉT BÀI TẬP
+                  </th>
+                  <th className="border-t border-r border-b border-slate-400 px-3 py-2 text-center min-w-[165px] whitespace-nowrap">
+                    HỌC BÙ
+                  </th>
+                  <th className="border-t border-r border-b border-slate-400 px-3 py-2 text-center min-w-[165px] whitespace-nowrap">
+                    TĂNG CƯỜNG
+                  </th>
+                  <th className="border-t border-b border-slate-400 px-3 py-2 text-center min-w-[130px] whitespace-nowrap">
+                    GHI CHÚ
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {rows.map((row) => {
+                  const isPK = row.statusCode === 'P' || row.statusCode === 'K';
+                  const hasReinforcement = Boolean(row.reinforcementSchedule);
+                  const isMatched =
+                    normalizedQuery.length > 0 &&
+                    row.fullName.toLowerCase().includes(normalizedQuery);
+                  const isDimmed = normalizedQuery.length > 0 && !isMatched;
+
+                  return (
+                    <tr
+                      key={row.studentId}
+                      className={`transition-colors ${
+                        isMatched
+                          ? 'bg-teal-50/80'
+                          : isDimmed
+                            ? 'opacity-45 hover:opacity-90'
+                            : 'hover:bg-slate-50/90'
+                      }`}
+                    >
+                      <td className="border-r border-b border-slate-300 px-3 py-2 text-center tabular-nums">
+                        {row.stt}
+                      </td>
+                      <td className="border-r border-b border-slate-300 px-3 py-2 text-left font-bold">
+                        {row.fullName}
+                      </td>
+                      <td
+                        className={`border-r border-b border-slate-300 px-3 py-2 text-center tabular-nums ${
+                          row.scoreDisplay === 'Nghỉ' ? 'text-red-600 font-bold' : ''
+                        }`}
+                      >
+                        {row.scoreDisplay}
+                      </td>
+                      <td className="border-r border-b border-slate-300 px-3 py-2 text-left whitespace-pre-wrap">
+                        {row.remark}
+                      </td>
+                      <td className="border-r border-b border-slate-300 px-3 py-2 text-center font-bold whitespace-nowrap">
+                        {row.makeupSchedule}
+                      </td>
+                      <td className="border-r border-b border-slate-300 px-2 py-1.5 text-center whitespace-nowrap">
+                        {isPK ? (
+                          <span className="font-bold">{row.reinforcementSchedule}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onToggleReinforcement(row.studentId, hasReinforcement)
+                            }
+                            title={
+                              hasReinforcement
+                                ? 'Nhấp để bỏ lịch tăng cường cho học sinh này'
+                                : 'Nhấp để thêm lịch tăng cường cho học sinh này'
+                            }
+                            className={`w-full min-h-[28px] px-2 py-0.5 rounded text-center transition-colors focus-visible:outline-2 focus-visible:outline-teal-600 ${
+                              hasReinforcement
+                                ? 'font-bold text-slate-900 hover:bg-amber-50'
+                                : 'text-transparent hover:text-slate-400 hover:bg-slate-100 font-sans text-xs'
+                            }`}
+                          >
+                            {hasReinforcement ? row.reinforcementSchedule : '+ Thêm'}
+                          </button>
+                        )}
+                      </td>
+                      <td className="border-b border-slate-300 px-3 py-2 text-left">
+                        {row.note}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

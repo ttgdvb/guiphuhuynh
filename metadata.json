@@ -1,0 +1,6 @@
+{
+  "name": "Báo cáo học tập Việt Bắc",
+  "description": "Ứng dụng xem trước và xuất báo cáo Excel kết quả học tập cuối ngày theo cơ sở, lớp và ca học cho giáo viên Trung tâm Việt Bắc.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

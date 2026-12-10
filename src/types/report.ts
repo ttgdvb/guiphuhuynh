@@ -1,0 +1,79 @@
+export interface AuthUser {
+  id: number;
+  username: string;
+  fullName: string;
+  role: string;
+  branchId: number | null;
+}
+
+export interface Branch {
+  id: string;
+  name: string;
+  code: string;
+  isPrimary?: boolean;
+}
+
+export interface ClassSession {
+  classId: number;
+  className: string;
+  shiftId: number;
+  shiftName: string;
+  startTime: string;
+  endTime: string;
+  date: string;
+  isExtra: boolean;
+  isCatchup?: boolean;
+  movedTo: unknown;
+  movedFrom: unknown;
+  notTaught: boolean | null;
+  markedAt: string | null;
+}
+
+export interface ClassGroup {
+  classId: number;
+  className: string;
+  sessions: ClassSession[];
+}
+
+export interface StudentAttendance {
+  studentId: number;
+  code?: string;
+  fullName: string;
+  status: number | null;
+  score: number | null;
+  remark: string | null;
+  note: string | null;
+}
+
+export interface AttendanceResponse {
+  classId: number;
+  className: string;
+  shiftId: number;
+  shiftName: string;
+  isExtra?: boolean;
+  date: string;
+  markedAt: string | null;
+  students: StudentAttendance[];
+}
+
+export interface ReinforcementRule {
+  enabled: boolean;
+  scoreThreshold: number;
+  includeNullScore: boolean;
+}
+
+export interface ReportRow {
+  stt: number;
+  studentId: number;
+  fullName: string;
+  status: number | null;
+  statusCode: 'P' | 'K' | 'PRESENT' | 'OTHER';
+  rawScore: number | null;
+  scoreDisplay: string;
+  remark: string;
+  makeupSchedule: string;
+  reinforcementSchedule: string;
+  autoReinforcement: boolean;
+  isManuallyOverridden: boolean;
+  note: string;
+}
