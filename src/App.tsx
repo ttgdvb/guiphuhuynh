@@ -16,8 +16,9 @@ import { exportReportToExcel } from './lib/excelExport';
 import {
   buildReportRows,
   filterValidSessions,
+  getDefaultStudentFilter,
   getTodayVietnamDate,
-  groupSessionsByClass,
+  sortSessionsForSelect,
 } from './lib/reportLogic';
 import type {
   AttendanceResponse,
@@ -25,6 +26,7 @@ import type {
   Branch,
   ClassSession,
   ReinforcementRule,
+  StudentFilterMode,
 } from './types/report';
 
 export default function App() {
@@ -41,7 +43,6 @@ export default function App() {
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
-  const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
   const [selectedSession, setSelectedSession] = useState<ClassSession | null>(null);
 
   const [attendance, setAttendance] = useState<AttendanceResponse | null>(null);
@@ -53,6 +54,7 @@ export default function App() {
     scoreThreshold: 5,
     includeNullScore: false,
   });
+  const [studentFilter, setStudentFilter] = useState<StudentFilterMode>('all');
   const [manualOverrides, setManualOverrides] = useState<Record<number, boolean>>({});
   const [exporting, setExporting] = useState(false);
   const [exportSuccessFile, setExportSuccessFile] = useState<string | null>(null);
@@ -62,11 +64,13 @@ export default function App() {
   const attendanceReqSeq = useRef(0);
 
   const resetSessionAndAttendance = useCallback(() => {
+    attendanceReqSeq.current += 1;
     setSessions([]);
-    setSelectedClassId(null);
     setSelectedSession(null);
     setAttendance(null);
+    setAttendanceLoading(false);
     setAttendanceError(null);
+    setStudentFilter('all');
     setManualOverrides({});
     setExportSuccessFile(null);
     setExportError(null);
@@ -145,46 +149,11 @@ export default function App() {
     };
   }, [user]);
 
-  const loadSessions = useCallback(
-    async (branchId: string, date: string) => {
-      if (!user || !branchId || !date) return;
-      const reqId = ++sessionsReqSeq.current;
-      setSessionsLoading(true);
-      setSessionsError(null);
-
-      try {
-        const rawItems = await fetchClassSessions(branchId, date);
-        if (reqId !== sessionsReqSeq.current) return;
-        const valid = filterValidSessions(rawItems);
-        setSessions(valid);
-      } catch (err) {
-        if (reqId !== sessionsReqSeq.current) return;
-        if (err instanceof ApiError && err.status === 401) return;
-        setSessions([]);
-        setSessionsError(
-          err instanceof Error ? err.message : 'Không thể tải danh sách lớp và ca học.',
-        );
-      } finally {
-        if (reqId === sessionsReqSeq.current) {
-          setSessionsLoading(false);
-        }
-      }
-    },
-    [user],
-  );
-
-  // Reload sessions whenever branch or date changes
-  useEffect(() => {
-    resetSessionAndAttendance();
-    if (!user || !selectedBranchId || !selectedDate) return;
-    void loadSessions(selectedBranchId, selectedDate);
-  }, [user, selectedBranchId, selectedDate, loadSessions, resetSessionAndAttendance]);
-
-  const classGroups = useMemo(() => groupSessionsByClass(sessions), [sessions]);
-
   const loadAttendanceForSession = useCallback(
     async (branchId: string, session: ClassSession) => {
       const reqId = ++attendanceReqSeq.current;
+      setAttendance(null);
+      setManualOverrides({});
       setAttendanceLoading(true);
       setAttendanceError(null);
       setExportSuccessFile(null);
@@ -217,6 +186,47 @@ export default function App() {
     [selectedDate],
   );
 
+  const loadSessions = useCallback(
+    async (branchId: string, date: string) => {
+      if (!user || !branchId || !date) return;
+      const reqId = ++sessionsReqSeq.current;
+      setSessionsLoading(true);
+      setSessionsError(null);
+
+      try {
+        const rawItems = await fetchClassSessions(branchId, date);
+        if (reqId !== sessionsReqSeq.current) return;
+        const valid = sortSessionsForSelect(filterValidSessions(rawItems));
+        setSessions(valid);
+        if (valid.length === 1) {
+          const onlySession = valid[0];
+          setSelectedSession(onlySession);
+          setStudentFilter(getDefaultStudentFilter(onlySession));
+          void loadAttendanceForSession(branchId, onlySession);
+        }
+      } catch (err) {
+        if (reqId !== sessionsReqSeq.current) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        setSessions([]);
+        setSessionsError(
+          err instanceof Error ? err.message : 'Không thể tải danh sách lớp và ca học.',
+        );
+      } finally {
+        if (reqId === sessionsReqSeq.current) {
+          setSessionsLoading(false);
+        }
+      }
+    },
+    [user, loadAttendanceForSession],
+  );
+
+  // Reload sessions whenever branch or date changes
+  useEffect(() => {
+    resetSessionAndAttendance();
+    if (!user || !selectedBranchId || !selectedDate) return;
+    void loadSessions(selectedBranchId, selectedDate);
+  }, [user, selectedBranchId, selectedDate, loadSessions, resetSessionAndAttendance]);
+
   const handleDateChange = (nextDate: string) => {
     if (nextDate === selectedDate) return;
     setSelectedDate(nextDate);
@@ -227,31 +237,18 @@ export default function App() {
     setSelectedBranchId(nextBranchId);
   };
 
-  const handleClassChange = (nextClassId: number) => {
-    setSelectedClassId(nextClassId);
-    const group = classGroups.find((g) => g.classId === nextClassId);
-    if (!group || group.sessions.length === 0) {
-      setSelectedSession(null);
+  const handleSessionChange = (session: ClassSession | null) => {
+    setSelectedSession(session);
+    setStudentFilter(getDefaultStudentFilter(session));
+    if (!session) {
+      attendanceReqSeq.current += 1;
       setAttendance(null);
-      return;
-    }
-
-    if (group.sessions.length === 1) {
-      const onlySession = group.sessions[0];
-      setSelectedSession(onlySession);
-      if (selectedBranchId) {
-        void loadAttendanceForSession(selectedBranchId, onlySession);
-      }
-    } else {
-      setSelectedSession(null);
-      setAttendance(null);
+      setAttendanceLoading(false);
       setAttendanceError(null);
       setManualOverrides({});
+      setExportSuccessFile(null);
+      return;
     }
-  };
-
-  const handleSessionChange = (session: ClassSession) => {
-    setSelectedSession(session);
     if (selectedBranchId) {
       void loadAttendanceForSession(selectedBranchId, session);
     }
@@ -265,8 +262,14 @@ export default function App() {
   const reportRows = useMemo(() => {
     if (!attendance?.students) return [];
     const sessionDate = attendance.date || selectedSession?.date || selectedDate;
-    return buildReportRows(attendance.students, sessionDate, rule, manualOverrides);
-  }, [attendance, selectedSession, selectedDate, rule, manualOverrides]);
+    return buildReportRows(
+      attendance.students,
+      sessionDate,
+      rule,
+      manualOverrides,
+      studentFilter,
+    );
+  }, [attendance, selectedSession, selectedDate, rule, manualOverrides, studentFilter]);
 
   const manualOverrideCount = useMemo(() => {
     return reportRows.filter((row) => row.isManuallyOverridden).length;
@@ -281,7 +284,7 @@ export default function App() {
   };
 
   const handleExportExcel = async () => {
-    if (!attendance || !selectedSession || exporting) return;
+    if (!attendance || !selectedSession || exporting || reportRows.length === 0) return;
     setExporting(true);
     setExportError(null);
     setExportSuccessFile(null);
@@ -333,7 +336,13 @@ export default function App() {
     );
   }
 
-  const canExport = Boolean(attendance && selectedSession && !attendanceLoading && !exporting);
+  const canExport = Boolean(
+    attendance &&
+      selectedSession &&
+      !attendanceLoading &&
+      !exporting &&
+      reportRows.length > 0,
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -419,11 +428,9 @@ export default function App() {
             branchesError={branchesError}
             selectedBranchId={selectedBranchId}
             onBranchChange={handleBranchChange}
-            classGroups={classGroups}
+            sessions={sessions}
             sessionsLoading={sessionsLoading}
             sessionsError={sessionsError}
-            selectedClassId={selectedClassId}
-            onClassChange={handleClassChange}
             selectedSession={selectedSession}
             onSessionChange={handleSessionChange}
             rule={rule}
@@ -450,6 +457,11 @@ export default function App() {
             attendanceLoading={attendanceLoading}
             attendanceError={attendanceError}
             rows={reportRows}
+            studentFilter={studentFilter}
+            onStudentFilterChange={(mode) => {
+              setStudentFilter(mode);
+              setExportSuccessFile(null);
+            }}
             onToggleReinforcement={handleToggleReinforcement}
             onRetryAttendance={() => {
               if (selectedBranchId && selectedSession) {

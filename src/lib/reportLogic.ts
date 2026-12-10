@@ -4,6 +4,7 @@ import type {
   ReinforcementRule,
   ReportRow,
   StudentAttendance,
+  StudentFilterMode,
 } from '../types/report';
 
 const VIETNAM_TZ = 'Asia/Ho_Chi_Minh';
@@ -56,6 +57,40 @@ export function formatTimeRange(startTime: string, endTime: string): string {
   const end = formatShortTime(endTime);
   if (start && end) return `${start} – ${end}`;
   return start || end || '';
+}
+
+export function formatHourMinuteVi(timeStr: string): string {
+  const match = /^(\d{2}):(\d{2})/.exec(timeStr || '');
+  if (!match) return timeStr || '';
+  return `${match[1]}h${match[2]}`;
+}
+
+export function getSessionKey(session: ClassSession): string {
+  return `${session.classId}:${session.shiftId}:${session.isExtra ? 'extra' : 'main'}`;
+}
+
+export function sortSessionsForSelect(sessions: ClassSession[]): ClassSession[] {
+  return [...sessions].sort((a, b) => {
+    const classCmp = a.className.localeCompare(b.className, 'vi', { numeric: true });
+    if (classCmp !== 0) return classCmp;
+    const timeCmp = (a.startTime || '').localeCompare(b.startTime || '');
+    if (timeCmp !== 0) return timeCmp;
+    return Number(a.isExtra) - Number(b.isExtra);
+  });
+}
+
+export function formatSessionSelectLabel(
+  session: ClassSession,
+  includeShiftName = false,
+): string {
+  const hasMakeup = (session.makeupCount ?? 0) > 0;
+  const classLabel = hasMakeup ? `${session.className} (Bù)` : session.className;
+  const timeLabel = formatHourMinuteVi(session.startTime);
+  const base = timeLabel ? `${classLabel} · ${timeLabel}` : classLabel;
+  if (includeShiftName && session.shiftName) {
+    return `${base} (${session.shiftName})`;
+  }
+  return base;
 }
 
 /**
@@ -116,15 +151,24 @@ export function groupSessionsByClass(sessions: ClassSession[]): ClassGroup[] {
   return groups;
 }
 
+export function getDefaultStudentFilter(session: ClassSession | null): StudentFilterMode {
+  return session && (session.makeupCount ?? 0) > 0 ? 'makeup_only' : 'all';
+}
+
 export function buildReportRows(
   students: StudentAttendance[],
   sessionDate: string,
   rule: ReinforcementRule,
   manualOverrides: Record<number, boolean>,
+  filterMode: StudentFilterMode = 'all',
 ): ReportRow[] {
   const followUpText = computeFollowUpSchedule(sessionDate);
+  const filteredStudents =
+    filterMode === 'makeup_only'
+      ? students.filter((student) => student.status === 5)
+      : students;
 
-  return students.map((student, index) => {
+  return filteredStudents.map((student, index) => {
     const isExcused = student.status === 3;
     const isUnreachable = student.status === 4;
     const isAbsentPK = isExcused || isUnreachable;
@@ -161,12 +205,15 @@ export function buildReportRows(
       ? Boolean(manualOverrides[student.studentId])
       : autoReinforcement;
 
+    const statusCode: ReportRow['statusCode'] =
+      student.status === 5 ? 'MAKEUP' : student.status === 1 ? 'PRESENT' : 'OTHER';
+
     return {
       stt: index + 1,
       studentId: student.studentId,
       fullName: student.fullName,
       status: student.status,
-      statusCode: student.status === 1 ? 'PRESENT' : 'OTHER',
+      statusCode,
       rawScore,
       scoreDisplay,
       remark: student.remark ?? '',

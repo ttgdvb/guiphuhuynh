@@ -1,13 +1,14 @@
 import { Calendar, RotateCcw } from 'lucide-react';
 import {
   computeFollowUpSchedule,
+  formatSessionSelectLabel,
   formatTimeRange,
+  getSessionKey,
   getTodayVietnamDate,
   getYesterdayVietnamDate,
 } from '../lib/reportLogic';
 import type {
   Branch,
-  ClassGroup,
   ClassSession,
   ReinforcementRule,
 } from '../types/report';
@@ -20,13 +21,11 @@ interface ReportSidebarProps {
   branchesError: string | null;
   selectedBranchId: string;
   onBranchChange: (branchId: string) => void;
-  classGroups: ClassGroup[];
+  sessions: ClassSession[];
   sessionsLoading: boolean;
   sessionsError: string | null;
-  selectedClassId: number | null;
-  onClassChange: (classId: number) => void;
   selectedSession: ClassSession | null;
-  onSessionChange: (session: ClassSession) => void;
+  onSessionChange: (session: ClassSession | null) => void;
   rule: ReinforcementRule;
   onRuleChange: (next: ReinforcementRule) => void;
   manualOverrideCount: number;
@@ -44,11 +43,9 @@ export function ReportSidebar({
   branchesError,
   selectedBranchId,
   onBranchChange,
-  classGroups,
+  sessions,
   sessionsLoading,
   sessionsError,
-  selectedClassId,
-  onClassChange,
   selectedSession,
   onSessionChange,
   rule,
@@ -59,8 +56,14 @@ export function ReportSidebar({
 }: ReportSidebarProps) {
   const todayStr = getTodayVietnamDate();
   const yesterdayStr = getYesterdayVietnamDate();
-  const activeGroup = classGroups.find((g) => g.classId === selectedClassId) ?? null;
   const followUpText = computeFollowUpSchedule(selectedDate);
+  const selectedKey = selectedSession ? getSessionKey(selectedSession) : '';
+
+  const classTimeCounts = new Map<string, number>();
+  for (const s of sessions) {
+    const k = `${s.classId}:${s.startTime}`;
+    classTimeCounts.set(k, (classTimeCounts.get(k) ?? 0) + 1);
+  }
 
   return (
     <aside className="w-full lg:w-[310px] shrink-0 bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
@@ -155,15 +158,15 @@ export function ReportSidebar({
           )}
         </div>
 
-        {/* Class Select */}
+        {/* Class & Session Select (each session listed independently, with " (Bù)" when makeupCount > 0) */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label htmlFor="class-select" className="text-xs font-medium text-slate-700">
-              Lớp có buổi học
+              Lớp và ca học
             </label>
             {!sessionsLoading && !sessionsError && selectedBranchId && (
               <span className="text-xs text-slate-500 font-mono-tabular">
-                {classGroups.length} lớp
+                {sessions.length} ca
               </span>
             )}
           </div>
@@ -185,83 +188,78 @@ export function ReportSidebar({
                 Thử tải lại
               </button>
             </div>
-          ) : classGroups.length === 0 ? (
+          ) : sessions.length === 0 ? (
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
               Không có buổi học
             </div>
           ) : (
             <select
               id="class-select"
-              value={selectedClassId !== null ? String(selectedClassId) : ''}
+              value={selectedKey}
               onChange={(e) => {
-                const nextId = Number(e.target.value);
-                if (Number.isFinite(nextId) && nextId > 0) {
-                  onClassChange(nextId);
+                const key = e.target.value;
+                if (!key) {
+                  onSessionChange(null);
+                  return;
                 }
+                const found = sessions.find((s) => getSessionKey(s) === key) ?? null;
+                onSessionChange(found);
               }}
               className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
             >
-              <option value="">-- Chọn lớp --</option>
-              {classGroups.map((group) => (
-                <option key={group.classId} value={group.classId}>
-                  {group.className}
-                  {group.sessions.length > 1 ? ` (${group.sessions.length} ca)` : ''}
-                </option>
-              ))}
+              {sessions.length > 1 && <option value="">-- Chọn lớp và ca học --</option>}
+              {sessions.map((session) => {
+                const key = getSessionKey(session);
+                const hasDupTime = (classTimeCounts.get(`${session.classId}:${session.startTime}`) ?? 0) > 1;
+                return (
+                  <option key={key} value={key}>
+                    {formatSessionSelectLabel(session, hasDupTime)}
+                  </option>
+                );
+              })}
             </select>
           )}
         </div>
 
-        {/* Shift selector when a class is chosen */}
-        {activeGroup && (
-          <div>
-            <span className="block text-xs font-medium text-slate-700 mb-1.5">
-              Ca học {activeGroup.sessions.length > 1 ? '(chọn ca cần xuất)' : ''}
-            </span>
-            <div className="space-y-2">
-              {activeGroup.sessions.map((session) => {
-                const isSelected =
-                  selectedSession?.shiftId === session.shiftId &&
-                  selectedSession?.isExtra === session.isExtra;
-                const timeRange = formatTimeRange(session.startTime, session.endTime);
-
-                return (
-                  <button
-                    key={`${session.classId}-${session.shiftId}-${session.isExtra}`}
-                    type="button"
-                    onClick={() => onSessionChange(session)}
-                    className={`w-full text-left rounded-lg border px-3 py-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-teal-600 ${
-                      isSelected
-                        ? 'border-teal-600 bg-teal-50/70 text-slate-900'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold truncate">{session.shiftName}</span>
-                      <span className="text-xs font-mono-tabular text-slate-600 shrink-0">
-                        {timeRange}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-                      {session.isExtra && <span>Ca bù / tăng cường</span>}
-                      {Boolean(session.movedFrom) && (
-                        <>
-                          {session.isExtra && <span aria-hidden="true">·</span>}
-                          <span>Dời từ buổi khác</span>
-                        </>
-                      )}
-                      {!session.markedAt && (
-                        <>
-                          {(session.isExtra || Boolean(session.movedFrom)) && (
-                            <span aria-hidden="true">·</span>
-                          )}
-                          <span className="text-amber-700 font-medium">Chưa chốt điểm danh</span>
-                        </>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
+        {/* Selected session summary */}
+        {selectedSession && (
+          <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3.5 py-2.5 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900 truncate">
+                {selectedSession.shiftName}
+              </span>
+              <span className="text-xs font-mono-tabular text-slate-600 shrink-0">
+                {formatTimeRange(selectedSession.startTime, selectedSession.endTime)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+              {(selectedSession.makeupCount ?? 0) > 0 && (
+                <span className="font-medium text-teal-800">
+                  Có {selectedSession.makeupCount} HS học bù
+                </span>
+              )}
+              {selectedSession.isExtra && (
+                <>
+                  {(selectedSession.makeupCount ?? 0) > 0 && <span aria-hidden="true">·</span>}
+                  <span>Ca tăng cường / bù riêng</span>
+                </>
+              )}
+              {Boolean(selectedSession.movedFrom) && (
+                <>
+                  {((selectedSession.makeupCount ?? 0) > 0 || selectedSession.isExtra) && (
+                    <span aria-hidden="true">·</span>
+                  )}
+                  <span>Dời từ buổi khác</span>
+                </>
+              )}
+              {!selectedSession.markedAt && (
+                <>
+                  {((selectedSession.makeupCount ?? 0) > 0 ||
+                    selectedSession.isExtra ||
+                    Boolean(selectedSession.movedFrom)) && <span aria-hidden="true">·</span>}
+                  <span className="text-amber-700 font-medium">Chưa chốt điểm danh</span>
+                </>
+              )}
             </div>
           </div>
         )}

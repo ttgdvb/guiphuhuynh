@@ -10,6 +10,7 @@ import type {
   Branch,
   ClassSession,
   ReportRow,
+  StudentFilterMode,
 } from '../types/report';
 
 interface ReportPreviewSheetProps {
@@ -19,6 +20,8 @@ interface ReportPreviewSheetProps {
   attendanceLoading: boolean;
   attendanceError: string | null;
   rows: ReportRow[];
+  studentFilter: StudentFilterMode;
+  onStudentFilterChange: (mode: StudentFilterMode) => void;
   onToggleReinforcement: (studentId: number, currentValue: boolean) => void;
   onRetryAttendance: () => void;
 }
@@ -30,6 +33,8 @@ export function ReportPreviewSheet({
   attendanceLoading,
   attendanceError,
   rows,
+  studentFilter,
+  onStudentFilterChange,
   onToggleReinforcement,
   onRetryAttendance,
 }: ReportPreviewSheetProps) {
@@ -92,10 +97,13 @@ export function ReportPreviewSheet({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isUnmarked = !attendance.markedAt && !session.markedAt;
+  const totalSessionStudents = attendance.students.length;
+  const totalSessionMakeup = attendance.students.filter((s) => s.status === 5).length;
   const totalCount = rows.length;
   const absentCount = rows.filter((r) => r.statusCode === 'P' || r.statusCode === 'K').length;
+  const makeupStudentCount = rows.filter((r) => r.statusCode === 'MAKEUP').length;
   const reinforcementCount = rows.filter((r) => Boolean(r.reinforcementSchedule)).length;
-  const presentCount = totalCount - absentCount;
+  const presentCount = rows.filter((r) => r.status === 1).length;
   const exportFilename = buildExportFilename(
     branch?.name ?? '',
     attendance.className || session.className,
@@ -132,9 +140,15 @@ export function ReportPreviewSheet({
             </div>
 
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
-              <span>Tổng: {totalCount} HS</span>
+              <span>Hiển thị: {totalCount}/{totalSessionStudents} HS</span>
               <span aria-hidden="true">·</span>
               <span>Có mặt: {presentCount}</span>
+              {makeupStudentCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-teal-700 font-medium">Học bù: {makeupStudentCount}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>Nghỉ (P/K): {absentCount}</span>
               <span aria-hidden="true">·</span>
@@ -146,29 +160,61 @@ export function ReportPreviewSheet({
             </div>
           </div>
 
-          <div className="relative w-full sm:w-60 shrink-0">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm nhanh tên học sinh..."
-              aria-label="Tìm nhanh tên học sinh"
-              className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
-            />
-            {searchQuery && (
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {/* Student Filter right above preview table */}
+            <div
+              role="group"
+              aria-label="Bộ lọc học sinh"
+              className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg"
+            >
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Xóa tìm kiếm"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
+                onClick={() => onStudentFilterChange('makeup_only')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  studentFilter === 'makeup_only'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <X className="w-3.5 h-3.5" />
+                Chỉ học sinh học bù ({totalSessionMakeup})
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => onStudentFilterChange('all')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  studentFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Tất cả học sinh ({totalSessionStudents})
+              </button>
+            </div>
+
+            <div className="relative w-full sm:w-56 shrink-0">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm nhanh tên học sinh..."
+                aria-label="Tìm nhanh tên học sinh"
+                className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Xóa tìm kiếm"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -188,8 +234,10 @@ export function ReportPreviewSheet({
       {/* Spreadsheet Preview Table */}
       <div className="overflow-x-auto p-5 bg-slate-50/40 flex-1">
         {rows.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-lg py-16 text-center text-sm text-slate-500">
-            Ca học này chưa có học sinh nào trong danh sách điểm danh.
+          <div className="bg-white border border-slate-200 rounded-lg py-16 px-6 text-center text-sm text-slate-600">
+            {studentFilter === 'makeup_only'
+              ? 'Ca này không có học sinh học bù'
+              : 'Ca học này chưa có học sinh nào trong danh sách điểm danh.'}
           </div>
         ) : (
           <div className="inline-block min-w-full align-middle bg-white border border-slate-400">

@@ -23,6 +23,7 @@ export interface ClassSession {
   date: string;
   isExtra: boolean;
   isCatchup?: boolean;
+  makeupCount?: number;
   movedTo: unknown;
   movedFrom: unknown;
   notTaught: boolean | null;
@@ -43,6 +44,9 @@ export interface StudentAttendance {
   score: number | null;
   remark: string | null;
   note: string | null;
+  enrollmentId?: number | null;
+  hasPlannedSchedule?: boolean;
+  markedInExtra?: boolean;
 }
 
 export interface AttendanceResponse {
@@ -56,6 +60,8 @@ export interface AttendanceResponse {
   students: StudentAttendance[];
 }
 
+export type StudentFilterMode = 'makeup_only' | 'all';
+
 export interface ReinforcementRule {
   enabled: boolean;
   scoreThreshold: number;
@@ -67,7 +73,7 @@ export interface ReportRow {
   studentId: number;
   fullName: string;
   status: number | null;
-  statusCode: 'P' | 'K' | 'PRESENT' | 'OTHER';
+  statusCode: 'P' | 'K' | 'MAKEUP' | 'PRESENT' | 'OTHER';
   rawScore: number | null;
   scoreDisplay: string;
   remark: string;
