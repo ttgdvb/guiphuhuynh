@@ -23,8 +23,10 @@ function resolveApiBaseUrl(rawUrl: string | undefined): { baseUrl: string; origi
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('API_BASE_URL chỉ hỗ trợ HTTP hoặc HTTPS');
   }
+  const normalized = parsed.toString().replace(/\/+$/, '');
+  const baseUrl = normalized.endsWith('/api') ? normalized : `${normalized}/api`;
   return {
-    baseUrl: parsed.toString().replace(/\/+$/, ''),
+    baseUrl,
     origin: parsed.origin,
   };
 }
