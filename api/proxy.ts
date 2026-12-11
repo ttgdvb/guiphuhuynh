@@ -377,6 +377,57 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     return;
   }
 
+  if (method === 'GET' && routePath === 'users') {
+    const branchId = getHeader(req, 'x-branch-id').trim();
+    if (!ID_PATTERN.test(branchId)) {
+      sendJson(res, 400, {
+        error: { code: 'INVALID_BRANCH', message: 'Thiếu hoặc sai mã cơ sở (X-Branch-Id).' },
+      });
+      return;
+    }
+
+    try {
+      await forwardToBackend(
+        `${apiBaseUrl}/users`,
+        { method: 'GET', apiOrigin, cookieHeader, branchId },
+        res,
+      );
+    } catch {
+      sendJson(res, 502, {
+        error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải danh sách nhân sự cơ sở.' },
+      });
+    }
+    return;
+  }
+
+  if (method === 'GET' && routePath === 'staff-profiles') {
+    const branchId = getHeader(req, 'x-branch-id').trim();
+    if (!ID_PATTERN.test(branchId)) {
+      sendJson(res, 400, {
+        error: { code: 'INVALID_BRANCH', message: 'Thiếu hoặc sai mã cơ sở (X-Branch-Id).' },
+      });
+      return;
+    }
+
+    try {
+      const target = new URL(`${apiBaseUrl}/staff-profiles`);
+      const page = (parsedUrl.searchParams.get('page') || '').trim();
+      const pageSize = (parsedUrl.searchParams.get('pageSize') || '').trim();
+      if (/^\d+$/.test(page)) target.searchParams.set('page', page);
+      if (/^\d+$/.test(pageSize)) target.searchParams.set('pageSize', pageSize);
+      await forwardToBackend(
+        target.toString(),
+        { method: 'GET', apiOrigin, cookieHeader, branchId },
+        res,
+      );
+    } catch {
+      sendJson(res, 502, {
+        error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải hồ sơ nhân sự.' },
+      });
+    }
+    return;
+  }
+
   sendJson(res, 404, {
     error: { code: 'NOT_FOUND', message: 'API route không tồn tại.' },
   });

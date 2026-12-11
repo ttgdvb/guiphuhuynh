@@ -2,6 +2,7 @@ import type {
   AttendanceResponse,
   AuthUser,
   Branch,
+  BranchUser,
   ClassSession,
 } from '../types/report';
 
@@ -168,4 +169,72 @@ export async function fetchSessionAttendance(
       },
     },
   );
+}
+
+export async function fetchBranchUsers(branchId: string): Promise<BranchUser[]> {
+  const data = await requestJson<{ items?: BranchUser[]; users?: BranchUser[] } | BranchUser[]>(
+    '/api/users',
+    {
+      headers: {
+        'X-Branch-Id': branchId,
+      },
+    },
+  );
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data.items)) return data.items;
+  if (Array.isArray(data.users)) return data.users;
+  return [];
+}
+
+interface RawStaffProfileItem {
+  id?: number;
+  userId?: number | null;
+  code?: string | null;
+  fullName?: string | null;
+  name?: string | null;
+  position?: string | null;
+  isActive?: boolean;
+  username?: string | null;
+  role?: string | null;
+}
+
+export async function fetchStaffProfilesAllPages(branchId: string): Promise<BranchUser[]> {
+  const collected: BranchUser[] = [];
+  const pageSize = 100;
+
+  for (let page = 1; page <= 10; page++) {
+    const data = await requestJson<{
+      items?: RawStaffProfileItem[];
+      total?: number;
+      totalPages?: number;
+    }>(`/api/staff-profiles?page=${page}&pageSize=${pageSize}`, {
+      headers: {
+        'X-Branch-Id': branchId,
+      },
+    });
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const item of items) {
+      const id = item.userId ?? item.id;
+      const fullName = (item.fullName || item.name || '').trim();
+      if (!id || !fullName) continue;
+      collected.push({
+        id,
+        username: (item.username || item.code || String(id)).trim(),
+        fullName,
+        role: item.role || 'staff',
+        isActive: item.isActive,
+        staffProfile: {
+          id: item.id,
+          code: item.code ?? null,
+          position: item.position ?? null,
+        },
+      });
+    }
+
+    if (items.length < pageSize) break;
+    if (typeof data.totalPages === 'number' && page >= data.totalPages) break;
+  }
+
+  return collected;
 }

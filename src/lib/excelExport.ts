@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { ReportRow } from '../types/report';
-import { buildExportFilename, formatDisplayDate } from './reportLogic';
+import { buildExportFilename, formatDisplayDate, formatFileDate } from './reportLogic';
 
 export interface ExcelExportInput {
   branchName: string;
@@ -8,6 +8,18 @@ export interface ExcelExportInput {
   sessionDate: string;
   startTime: string;
   rows: ReportRow[];
+}
+
+export interface StaffCheckoutExportRow {
+  stt: number;
+  fullName: string;
+  checkoutTime: string;
+}
+
+export interface StaffCheckoutsExportInput {
+  branchName: string;
+  workDate: string;
+  rows: StaffCheckoutExportRow[];
 }
 
 const FONT_NAME = 'Times New Roman';
@@ -224,6 +236,161 @@ export async function exportReportToExcel(input: ExcelExportInput): Promise<stri
     input.sessionDate,
     input.startTime,
   );
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return filename;
+}
+
+function sanitizeSegment(raw: string): string {
+  return raw
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export async function exportStaffCheckoutsToExcel(
+  input: StaffCheckoutsExportInput,
+): Promise<string> {
+  if (input.rows.length === 0) {
+    throw new Error('Không có dữ liệu giờ về để xuất Excel.');
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Trung tâm giáo dục Việt Bắc';
+  workbook.created = new Date();
+
+  const sheetName = sanitizeSheetName(`Gio ve ${formatFileDate(input.workDate)}`);
+  const worksheet = workbook.addWorksheet(sheetName, {
+    views: [{ showGridLines: true }],
+  });
+
+  worksheet.mergeCells('A1:C1');
+  worksheet.mergeCells('A2:C2');
+
+  const branchTitle = input.branchName ? ` · ${input.branchName.toUpperCase()}` : '';
+  const titleCell = worksheet.getCell('A1');
+  titleCell.value = `BÁO CÁO GIỜ VỀ NHÂN SỰ${branchTitle}`;
+  titleCell.font = {
+    name: FONT_NAME,
+    size: 13,
+    bold: true,
+    color: { argb: 'FFDC2626' },
+  };
+  titleCell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFFEF08A' },
+  };
+  titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  const dateCell = worksheet.getCell('A2');
+  dateCell.value = `NGÀY ${formatDisplayDate(input.workDate)}`;
+  dateCell.font = {
+    name: FONT_NAME,
+    size: 11,
+    bold: true,
+    color: { argb: 'FFDC2626' },
+  };
+  dateCell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFFEF08A' },
+  };
+  dateCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+  for (let col = 1; col <= 3; col++) {
+    worksheet.getCell(1, col).border = {
+      top: THIN_BORDER,
+      left: col === 1 ? THIN_BORDER : undefined,
+      right: col === 3 ? THIN_BORDER : undefined,
+    };
+    worksheet.getCell(2, col).border = {
+      bottom: THIN_BORDER,
+      left: col === 1 ? THIN_BORDER : undefined,
+      right: col === 3 ? THIN_BORDER : undefined,
+    };
+  }
+
+  worksheet.getRow(1).height = 26;
+  worksheet.getRow(2).height = 22;
+
+  const headerRow = worksheet.getRow(3);
+  headerRow.values = ['STT', 'HỌ TÊN', 'GIỜ VỀ'];
+  headerRow.height = 26;
+
+  for (let col = 1; col <= 3; col++) {
+    const cell = headerRow.getCell(col);
+    cell.font = {
+      name: FONT_NAME,
+      size: 11,
+      bold: true,
+      color: { argb: 'FF0F172A' },
+    };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFC8F7DC' },
+    };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = FULL_THIN_BORDERS;
+  }
+
+  const lastRowNumber = Math.max(3, 3 + input.rows.length);
+  worksheet.autoFilter = {
+    from: { row: 3, column: 1 },
+    to: { row: lastRowNumber, column: 3 },
+  };
+
+  let maxNameLen = 24;
+  input.rows.forEach((row, index) => {
+    const excelRow = worksheet.getRow(4 + index);
+    excelRow.values = [row.stt, row.fullName, row.checkoutTime || ''];
+    excelRow.height = 22;
+
+    maxNameLen = Math.max(maxNameLen, row.fullName.length + 4);
+
+    const sttCell = excelRow.getCell(1);
+    sttCell.font = { name: FONT_NAME, size: 11 };
+    sttCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const nameCell = excelRow.getCell(2);
+    nameCell.font = { name: FONT_NAME, size: 11, bold: true };
+    nameCell.alignment = { horizontal: 'left', vertical: 'middle' };
+
+    const timeCell = excelRow.getCell(3);
+    timeCell.font = { name: FONT_NAME, size: 11 };
+    timeCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    for (let col = 1; col <= 3; col++) {
+      excelRow.getCell(col).border = FULL_THIN_BORDERS;
+    }
+  });
+
+  worksheet.columns = [
+    { key: 'stt', width: 8 },
+    { key: 'fullName', width: Math.min(40, maxNameLen) },
+    { key: 'checkoutTime', width: 16 },
+  ];
+
+  const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
+  const filename = `Bao_gio_ve_${safeBranch}_${formatFileDate(input.workDate)}.xlsx`;
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {

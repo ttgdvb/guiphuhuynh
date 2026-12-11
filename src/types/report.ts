@@ -4,6 +4,8 @@ export interface AuthUser {
   fullName: string;
   role: string;
   branchId: number | null;
+  canManage?: boolean;
+  permissions?: string[];
 }
 
 export interface Branch {
@@ -82,4 +84,35 @@ export interface ReportRow {
   autoReinforcement: boolean;
   isManuallyOverridden: boolean;
   note: string;
+}
+
+export type MainTab = 'daily_report' | 'staff_checkouts';
+
+export interface BranchUser {
+  id: number;
+  username: string;
+  fullName: string;
+  role: string;
+  isActive?: boolean;
+  branchId?: number | null;
+  staffProfile?: {
+    id?: number;
+    code?: string | null;
+    position?: string | null;
+  } | null;
+}
+
+export interface StaffCheckoutRecord {
+  id: string;
+  branchId: string;
+  workDate: string;
+  yearMonth: string;
+  vbUserId: string;
+  vbUsername: string;
+  staffCode: string;
+  staffName: string;
+  checkoutTime: string;
+  expiresAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }

@@ -459,6 +459,76 @@ async function createServer(): Promise<void> {
     }
   });
 
+  app.get('/api/users', async (req, res) => {
+    const session = requireSessionCookie(req, res);
+    if (!session) return;
+
+    const branchId = (req.header('x-branch-id') || '').trim();
+    if (!ID_PATTERN.test(branchId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_BRANCH', message: 'Thiếu hoặc sai mã cơ sở (X-Branch-Id).' },
+      });
+      return;
+    }
+
+    try {
+      const upstream = await forwardJson(`${API_BASE_URL}/users`, {
+        method: 'GET',
+        cookie: session.cookie,
+        branchId,
+      });
+
+      if (upstream.status === 401) {
+        sessionStore.delete(session.sid);
+        clearProxySessionCookie(req, res);
+      }
+
+      res.status(upstream.status).json(upstream.data ?? {});
+    } catch {
+      res.status(502).json({
+        error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải danh sách nhân sự cơ sở.' },
+      });
+    }
+  });
+
+  app.get('/api/staff-profiles', async (req, res) => {
+    const session = requireSessionCookie(req, res);
+    if (!session) return;
+
+    const branchId = (req.header('x-branch-id') || '').trim();
+    if (!ID_PATTERN.test(branchId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_BRANCH', message: 'Thiếu hoặc sai mã cơ sở (X-Branch-Id).' },
+      });
+      return;
+    }
+
+    try {
+      const url = new URL(`${API_BASE_URL}/staff-profiles`);
+      const page = typeof req.query.page === 'string' ? req.query.page.trim() : '';
+      const pageSize = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim() : '';
+      if (/^\d+$/.test(page)) url.searchParams.set('page', page);
+      if (/^\d+$/.test(pageSize)) url.searchParams.set('pageSize', pageSize);
+
+      const upstream = await forwardJson(url.toString(), {
+        method: 'GET',
+        cookie: session.cookie,
+        branchId,
+      });
+
+      if (upstream.status === 401) {
+        sessionStore.delete(session.sid);
+        clearProxySessionCookie(req, res);
+      }
+
+      res.status(upstream.status).json(upstream.data ?? {});
+    } catch {
+      res.status(502).json({
+        error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải hồ sơ nhân sự.' },
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

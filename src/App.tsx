@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Download, LogOut } from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginForm } from './components/LoginForm';
 import { ReportPreviewSheet } from './components/ReportPreviewSheet';
 import { ReportSidebar } from './components/ReportSidebar';
+import { StaffCheckoutView } from './components/StaffCheckoutView';
 import {
   ApiError,
   fetchBranches,
@@ -12,7 +14,11 @@ import {
   logout,
   setOnUnauthorized,
 } from './lib/api';
-import { exportReportToExcel } from './lib/excelExport';
+import {
+  exportReportToExcel,
+  exportStaffCheckoutsToExcel,
+  type StaffCheckoutsExportInput,
+} from './lib/excelExport';
 import {
   buildReportRows,
   filterValidSessions,
@@ -25,6 +31,7 @@ import type {
   AuthUser,
   Branch,
   ClassSession,
+  MainTab,
   ReinforcementRule,
   StudentFilterMode,
 } from './types/report';
@@ -33,6 +40,7 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<MainTab>('daily_report');
 
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayVietnamDate());
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -59,6 +67,8 @@ export default function App() {
   const [exporting, setExporting] = useState(false);
   const [exportSuccessFile, setExportSuccessFile] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [staffCheckoutExportData, setStaffCheckoutExportData] =
+    useState<StaffCheckoutsExportInput | null>(null);
 
   const sessionsReqSeq = useRef(0);
   const attendanceReqSeq = useRef(0);
@@ -80,6 +90,7 @@ export default function App() {
     setUser(null);
     setBranches([]);
     setSelectedBranchId('');
+    setActiveTab('daily_report');
     resetSessionAndAttendance();
     setSessionExpiredMessage('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
   }, [resetSessionAndAttendance]);
@@ -128,6 +139,9 @@ export default function App() {
         setBranches(items);
         if (items.length === 1) {
           setSelectedBranchId(items[0].id);
+        } else if (user.branchId != null) {
+          const matched = items.find((b) => b.id === String(user.branchId));
+          setSelectedBranchId(matched ? matched.id : '');
         } else {
           setSelectedBranchId('');
         }
@@ -235,6 +249,8 @@ export default function App() {
   const handleBranchChange = (nextBranchId: string) => {
     if (nextBranchId === selectedBranchId) return;
     setSelectedBranchId(nextBranchId);
+    setExportSuccessFile(null);
+    setExportError(null);
   };
 
   const handleSessionChange = (session: ClassSession | null) => {
@@ -307,11 +323,36 @@ export default function App() {
     }
   };
 
+  const handleExportCheckoutsExcel = useCallback(async () => {
+    if (!staffCheckoutExportData || exporting || staffCheckoutExportData.rows.length === 0) return;
+    setExporting(true);
+    setExportError(null);
+    setExportSuccessFile(null);
+
+    try {
+      const filename = await exportStaffCheckoutsToExcel(staffCheckoutExportData);
+      setExportSuccessFile(filename);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Xuất file Excel thất bại. Vui lòng thử lại.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [staffCheckoutExportData, exporting]);
+
+  const handleTabChange = (tab: MainTab) => {
+    setActiveTab(tab);
+    setExportSuccessFile(null);
+    setExportError(null);
+  };
+
   const handleLogout = async () => {
     await logout();
     setUser(null);
     setBranches([]);
     setSelectedBranchId('');
+    setActiveTab('daily_report');
     setSessionExpiredMessage(null);
     resetSessionAndAttendance();
   };
@@ -336,7 +377,7 @@ export default function App() {
     );
   }
 
-  const canExport = Boolean(
+  const canExportDaily = Boolean(
     attendance &&
       selectedSession &&
       !attendanceLoading &&
@@ -344,133 +385,223 @@ export default function App() {
       reportRows.length > 0,
   );
 
-  return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="bg-white border-b border-slate-200 px-6 py-3.5">
-        <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-8">
-          {/* Zone 1: Brand wordmark */}
-          <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            Trung tâm giáo dục Việt Bắc
-          </span>
+  const canExportCheckouts = Boolean(
+    staffCheckoutExportData && !exporting && staffCheckoutExportData.rows.length > 0,
+  );
 
-          {/* Zone 2: Quiet text navigation & account info */}
-          <nav className="hidden md:flex items-center gap-6 text-sm text-slate-600 min-w-0">
-            <span className="font-medium text-slate-900 whitespace-nowrap shrink-0">
-              Báo cáo cuối ngày
+  return (
+    <ErrorBoundary>
+      <div className="min-h-screen bg-slate-50 flex flex-col">
+        {/* Top Bar Contract: 3 zones separated by gap-8 */}
+        <header className="bg-white border-b border-slate-200 px-6 py-3.5">
+          <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-8">
+            {/* Zone 1: Brand wordmark */}
+            <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+              Trung tâm giáo dục Việt Bắc
             </span>
-            <span className="text-slate-300" aria-hidden="true">
-              /
-            </span>
-            <span className="truncate max-w-[220px]">
-              {user.fullName || user.username}
-            </span>
+
+            {/* Zone 2: Quiet text navigation & account info */}
+            <nav
+              aria-label="Chức năng chính"
+              className="hidden md:flex items-center gap-6 text-sm text-slate-600 min-w-0"
+            >
+              <button
+                type="button"
+                onClick={() => handleTabChange('daily_report')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === 'daily_report'
+                    ? 'font-semibold text-teal-700'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Báo cáo cuối ngày
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleTabChange('staff_checkouts')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === 'staff_checkouts'
+                    ? 'font-semibold text-teal-700'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Báo giờ về
+              </button>
+
+              <span className="text-slate-300 shrink-0" aria-hidden="true">
+                /
+              </span>
+              <span className="truncate max-w-[180px] text-slate-700">
+                {user.fullName || user.username}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-900 hover:underline transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                Đăng xuất
+              </button>
+            </nav>
+
+            {/* Zone 3: 1 primary CTA */}
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="md:hidden text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+              >
+                Đăng xuất
+              </button>
+
+              {activeTab === 'daily_report' && (
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  disabled={!canExportDaily}
+                  className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+                </button>
+              )}
+
+              {activeTab === 'staff_checkouts' && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportCheckoutsExcel()}
+                  disabled={!canExportCheckouts}
+                  className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile navigation row */}
+          <nav
+            aria-label="Điều hướng di động"
+            className="mt-3 pt-2.5 border-t border-slate-100 flex md:hidden items-center gap-4 overflow-x-auto text-xs"
+          >
             <button
               type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-900 hover:underline transition-colors whitespace-nowrap shrink-0"
+              onClick={() => handleTabChange('daily_report')}
+              className={`whitespace-nowrap shrink-0 pb-1 ${
+                activeTab === 'daily_report'
+                  ? 'font-semibold text-teal-700 border-b-2 border-teal-700'
+                  : 'text-slate-600'
+              }`}
             >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              Đăng xuất
+              Báo cáo cuối ngày
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('staff_checkouts')}
+              className={`whitespace-nowrap shrink-0 pb-1 ${
+                activeTab === 'staff_checkouts'
+                  ? 'font-semibold text-teal-700 border-b-2 border-teal-700'
+                  : 'text-slate-600'
+              }`}
+            >
+              Báo giờ về
             </button>
           </nav>
+        </header>
 
-          {/* Zone 3: 1 primary CTA */}
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="md:hidden text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 flex flex-col gap-4">
+          {exportSuccessFile && (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm text-teal-900"
             >
-              Đăng xuất
-            </button>
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              disabled={!canExport}
-              className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
+              <span>
+                Đã tải xuống file Excel:{' '}
+                <strong className="font-mono-tabular">{exportSuccessFile}</strong>
+              </span>
+            </div>
+          )}
+
+          {exportError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-800"
             >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
-            </button>
-          </div>
-        </div>
-      </header>
+              {exportError}
+            </div>
+          )}
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 flex flex-col gap-4">
-        {exportSuccessFile && (
-          <div
-            role="status"
-            className="flex items-center gap-2.5 rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm text-teal-900"
-          >
-            <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
-            <span>
-              Đã tải xuống file Excel: <strong className="font-mono-tabular">{exportSuccessFile}</strong>
-            </span>
-          </div>
-        )}
+          {activeTab === 'daily_report' && (
+            <div className="flex flex-col lg:flex-row items-start gap-6 flex-1">
+              <ReportSidebar
+                selectedDate={selectedDate}
+                onDateChange={handleDateChange}
+                branches={branches}
+                branchesLoading={branchesLoading}
+                branchesError={branchesError}
+                selectedBranchId={selectedBranchId}
+                onBranchChange={handleBranchChange}
+                sessions={sessions}
+                sessionsLoading={sessionsLoading}
+                sessionsError={sessionsError}
+                selectedSession={selectedSession}
+                onSessionChange={handleSessionChange}
+                rule={rule}
+                onRuleChange={(next) => {
+                  setRule(next);
+                  setExportSuccessFile(null);
+                }}
+                manualOverrideCount={manualOverrideCount}
+                onClearOverrides={() => {
+                  setManualOverrides({});
+                  setExportSuccessFile(null);
+                }}
+                onRetrySessions={() => {
+                  if (selectedBranchId && selectedDate) {
+                    void loadSessions(selectedBranchId, selectedDate);
+                  }
+                }}
+              />
 
-        {exportError && (
-          <div
-            role="alert"
-            className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-800"
-          >
-            {exportError}
-          </div>
-        )}
+              <ReportPreviewSheet
+                branch={selectedBranch}
+                session={selectedSession}
+                attendance={attendance}
+                attendanceLoading={attendanceLoading}
+                attendanceError={attendanceError}
+                rows={reportRows}
+                studentFilter={studentFilter}
+                onStudentFilterChange={(mode) => {
+                  setStudentFilter(mode);
+                  setExportSuccessFile(null);
+                }}
+                onToggleReinforcement={handleToggleReinforcement}
+                onRetryAttendance={() => {
+                  if (selectedBranchId && selectedSession) {
+                    void loadAttendanceForSession(selectedBranchId, selectedSession);
+                  }
+                }}
+              />
+            </div>
+          )}
 
-        <div className="flex flex-col lg:flex-row items-start gap-6 flex-1">
-          <ReportSidebar
-            selectedDate={selectedDate}
-            onDateChange={handleDateChange}
-            branches={branches}
-            branchesLoading={branchesLoading}
-            branchesError={branchesError}
-            selectedBranchId={selectedBranchId}
-            onBranchChange={handleBranchChange}
-            sessions={sessions}
-            sessionsLoading={sessionsLoading}
-            sessionsError={sessionsError}
-            selectedSession={selectedSession}
-            onSessionChange={handleSessionChange}
-            rule={rule}
-            onRuleChange={(next) => {
-              setRule(next);
-              setExportSuccessFile(null);
-            }}
-            manualOverrideCount={manualOverrideCount}
-            onClearOverrides={() => {
-              setManualOverrides({});
-              setExportSuccessFile(null);
-            }}
-            onRetrySessions={() => {
-              if (selectedBranchId && selectedDate) {
-                void loadSessions(selectedBranchId, selectedDate);
-              }
-            }}
-          />
-
-          <ReportPreviewSheet
-            branch={selectedBranch}
-            session={selectedSession}
-            attendance={attendance}
-            attendanceLoading={attendanceLoading}
-            attendanceError={attendanceError}
-            rows={reportRows}
-            studentFilter={studentFilter}
-            onStudentFilterChange={(mode) => {
-              setStudentFilter(mode);
-              setExportSuccessFile(null);
-            }}
-            onToggleReinforcement={handleToggleReinforcement}
-            onRetryAttendance={() => {
-              if (selectedBranchId && selectedSession) {
-                void loadAttendanceForSession(selectedBranchId, selectedSession);
-              }
-            }}
-          />
-        </div>
-      </main>
-    </div>
+          {activeTab === 'staff_checkouts' && (
+            <StaffCheckoutView
+              user={user}
+              branches={branches}
+              branchesLoading={branchesLoading}
+              selectedBranchId={selectedBranchId}
+              onBranchChange={handleBranchChange}
+              onExportDataChange={setStaffCheckoutExportData}
+              onRequestExport={() => void handleExportCheckoutsExcel()}
+              exporting={exporting}
+            />
+          )}
+        </main>
+      </div>
+    </ErrorBoundary>
   );
 }

@@ -1,0 +1,157 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStaffCheckout(data) {
+      return data.keys().hasAll([
+        'branchId',
+        'workDate',
+        'yearMonth',
+        'vbUserId',
+        'vbUsername',
+        'staffCode',
+        'staffName',
+        'checkoutTime',
+        'expiresAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'branchId',
+        'workDate',
+        'yearMonth',
+        'vbUserId',
+        'vbUsername',
+        'staffCode',
+        'staffName',
+        'checkoutTime',
+        'expiresAt',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.workDate is string && data.workDate.size() == 10 && data.workDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.yearMonth is string && data.yearMonth.size() == 7 && data.yearMonth.matches('^\\d{4}-\\d{2}$') &&
+      data.workDate.matches('^' + data.yearMonth + '-\\d{2}$') &&
+      data.vbUserId is string && data.vbUserId.size() >= 1 && data.vbUserId.size() <= 64 && data.vbUserId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.vbUsername is string && data.vbUsername.size() >= 1 && data.vbUsername.size() <= 100 &&
+      data.staffCode is string && data.staffCode.size() <= 64 &&
+      data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 150 &&
+      data.checkoutTime is string && data.checkoutTime.size() == 5 && data.checkoutTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+      data.expiresAt is timestamp &&
+      data.expiresAt > request.time &&
+      data.expiresAt <= request.time + duration.value(3, 'd') &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidBranchStaff(data) {
+      return data.keys().hasAll([
+        'branchId',
+        'vbUserId',
+        'username',
+        'fullName',
+        'staffCode',
+        'position',
+        'isActive',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'branchId',
+        'vbUserId',
+        'username',
+        'fullName',
+        'staffCode',
+        'position',
+        'isActive',
+        'updatedAt'
+      ]) &&
+      data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.vbUserId is string && data.vbUserId.size() >= 1 && data.vbUserId.size() <= 64 && data.vbUserId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.username is string && data.username.size() >= 1 && data.username.size() <= 100 &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
+      data.staffCode is string && data.staffCode.size() <= 64 &&
+      data.position is string && data.position.size() <= 100 &&
+      data.isActive is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    match /staff_checkouts/{checkoutId} {
+      allow get: if isValidId(checkoutId);
+
+      allow list: if request.query.limit != null &&
+        request.query.limit <= 500;
+
+      allow create: if isValidId(checkoutId) &&
+        isValidStaffCheckout(incoming()) &&
+        checkoutId == incoming().branchId + '_' + incoming().workDate + '_' + incoming().vbUserId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(checkoutId) &&
+        isValidStaffCheckout(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().workDate == existing().workDate &&
+        incoming().yearMonth == existing().yearMonth &&
+        incoming().vbUserId == existing().vbUserId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'checkoutTime',
+          'staffName',
+          'staffCode',
+          'vbUsername',
+          'expiresAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(checkoutId) &&
+        (!('expiresAt' in existing()) ||
+          (existing().expiresAt is timestamp && existing().expiresAt <= request.time));
+    }
+
+    match /branch_staff/{staffKey} {
+      allow get: if isValidId(staffKey);
+
+      allow list: if request.query.limit != null &&
+        request.query.limit <= 500;
+
+      allow create: if isValidId(staffKey) &&
+        isValidBranchStaff(incoming()) &&
+        staffKey == incoming().branchId + '_' + incoming().vbUserId &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(staffKey) &&
+        isValidBranchStaff(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().vbUserId == existing().vbUserId &&
+        incoming().updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'username',
+          'fullName',
+          'staffCode',
+          'position',
+          'isActive',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}

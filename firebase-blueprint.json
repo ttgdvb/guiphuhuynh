@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "StaffCheckout": {
+      "title": "StaffCheckout",
+      "description": "Ghi nhận giờ về trong ngày của một tài khoản nhân sự tại cơ sở, tự động hết hạn và xóa sau 2 ngày.",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "description": "ID cơ sở trong hệ thống Việt Bắc.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workDate": {
+          "type": "string",
+          "description": "Ngày làm việc theo giờ Việt Nam (YYYY-MM-DD).",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "yearMonth": {
+          "type": "string",
+          "description": "Tháng làm việc (YYYY-MM).",
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "vbUserId": {
+          "type": "string",
+          "description": "ID tài khoản Việt Bắc của nhân sự.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vbUsername": {
+          "type": "string",
+          "description": "Tên đăng nhập Việt Bắc của nhân sự.",
+          "maxLength": 100
+        },
+        "staffCode": {
+          "type": "string",
+          "description": "Mã nhân sự (nếu có).",
+          "maxLength": 64
+        },
+        "staffName": {
+          "type": "string",
+          "description": "Họ và tên nhân sự hiển thị trên bảng Báo giờ về.",
+          "maxLength": 150
+        },
+        "checkoutTime": {
+          "type": "string",
+          "description": "Giờ về thực tế định dạng 24 giờ HH:mm.",
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm hết hạn sau 2 ngày (48 giờ) kể từ lúc lưu."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm tạo bản ghi phía máy chủ."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm cập nhật bản ghi phía máy chủ."
+        }
+      },
+      "required": [
+        "branchId",
+        "workDate",
+        "yearMonth",
+        "vbUserId",
+        "vbUsername",
+        "staffCode",
+        "staffName",
+        "checkoutTime",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BranchStaff": {
+      "title": "BranchStaff",
+      "description": "Danh sách tài khoản/nhân sự theo từng cơ sở phục vụ hiển thị đầy đủ bảng Báo giờ về.",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "description": "ID cơ sở trong hệ thống Việt Bắc.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vbUserId": {
+          "type": "string",
+          "description": "ID tài khoản Việt Bắc của nhân sự.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Tên đăng nhập của tài khoản.",
+          "maxLength": 100
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Họ và tên hiển thị.",
+          "maxLength": 150
+        },
+        "staffCode": {
+          "type": "string",
+          "description": "Mã nhân sự.",
+          "maxLength": 64
+        },
+        "position": {
+          "type": "string",
+          "description": "Chức vụ hoặc vai trò.",
+          "maxLength": 100
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Trạng thái hoạt động."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm đồng bộ danh sách."
+        }
+      },
+      "required": [
+        "branchId",
+        "vbUserId",
+        "username",
+        "fullName",
+        "staffCode",
+        "position",
+        "isActive",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/staff_checkouts/{checkoutId}": {
+      "schema": {
+        "$ref": "#/entities/StaffCheckout"
+      },
+      "description": "Lưu giờ về trong ngày theo khóa {branchId}_{workDate}_{vbUserId}, xóa sau 2 ngày."
+    },
+    "/branch_staff/{staffKey}": {
+      "schema": {
+        "$ref": "#/entities/BranchStaff"
+      },
+      "description": "Danh bạ tài khoản đăng nhập theo cơ sở theo khóa {branchId}_{vbUserId}."
+    }
+  }
+}
