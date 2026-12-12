@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, CheckCircle2, Download, RefreshCw, Save, Search, X } from 'lucide-react';
+import {
+  Calendar,
+  CheckCircle2,
+  Download,
+  Images,
+  Moon,
+  RefreshCw,
+  Save,
+  Search,
+  Sun,
+  Sunset,
+  X,
+} from 'lucide-react';
 import { ApiError, fetchBranchUsers, fetchStaffProfilesAllPages } from '../lib/api';
+import {
+  downloadAllCheckoutImages,
+  exportStaffCheckoutsToImages,
+  type GeneratedCheckoutImage,
+} from '../lib/checkoutImageExport';
 import {
   type BranchStaffDirectoryRecord,
   cleanupExpiredStaffCheckouts,
@@ -11,7 +28,43 @@ import {
 } from '../lib/checkoutService';
 import type { StaffCheckoutsExportInput } from '../lib/excelExport';
 import { formatDisplayDate, getTodayVietnamDate } from '../lib/reportLogic';
-import type { AuthUser, Branch, BranchUser, StaffCheckoutRecord } from '../types/report';
+import type {
+  AuthUser,
+  Branch,
+  BranchUser,
+  CheckoutSession,
+  StaffCheckoutRecord,
+} from '../types/report';
+import { CheckoutImagesModal } from './CheckoutImagesModal';
+
+const SESSION_OPTIONS: Array<{
+  key: CheckoutSession;
+  label: string;
+  placeholder: string;
+}> = [
+  { key: 'morning', label: 'Sáng', placeholder: '11:30' },
+  { key: 'afternoon', label: 'Chiều', placeholder: '17:30' },
+  { key: 'evening', label: 'Tối', placeholder: '20:30' },
+];
+
+function getDefaultCheckoutSession(): CheckoutSession {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date());
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '17');
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    const totalMinutes = hour * 60 + minute;
+    if (totalMinutes < 12 * 60 + 30) return 'morning';
+    if (totalMinutes < 18 * 60) return 'afternoon';
+    return 'evening';
+  } catch {
+    return 'afternoon';
+  }
+}
 
 function isAdminUser(user: AuthUser | null): boolean {
   if (!user) return false;
@@ -98,6 +151,9 @@ export function StaffCheckoutView({
   const isAdmin = isAdminUser(user);
 
   const [workDate, setWorkDate] = useState<string>(() => getTodayVietnamDate());
+  const [selectedSession, setSelectedSession] = useState<CheckoutSession>(() =>
+    getDefaultCheckoutSession(),
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [draftTimes, setDraftTimes] = useState<Record<string, string>>({});
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
@@ -109,6 +165,9 @@ export function StaffCheckoutView({
   const [checkouts, setCheckouts] = useState<StaffCheckoutRecord[]>([]);
   const [tableLoading, setTableLoading] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
+  const [exportingImages, setExportingImages] = useState(false);
+  const [generatedImages, setGeneratedImages] = useState<GeneratedCheckoutImage[] | null>(null);
+  const [generatedImagesSessionLabel, setGeneratedImagesSessionLabel] = useState<string>('');
 
   const cleanedBranchesRef = useRef<Set<string>>(new Set());
 
@@ -223,13 +282,27 @@ export function StaffCheckoutView({
     void loadDailyBoard();
   }, [loadDailyBoard]);
 
-  const checkoutByUserId = useMemo(() => {
-    const map = new Map<string, StaffCheckoutRecord>();
+  const checkoutMapsBySession = useMemo(() => {
+    const maps: Record<CheckoutSession, Map<string, StaffCheckoutRecord>> = {
+      morning: new Map(),
+      afternoon: new Map(),
+      evening: new Map(),
+    };
     for (const rec of checkouts) {
-      map.set(rec.vbUserId, rec);
+      const targetMap = maps[rec.session];
+      const existing = targetMap.get(rec.vbUserId);
+      const isSessionScopedDoc = rec.id.includes(`_${rec.session}_`);
+      if (!existing || isSessionScopedDoc) {
+        targetMap.set(rec.vbUserId, rec);
+      }
     }
-    return map;
+    return maps;
   }, [checkouts]);
+
+  const checkoutByUserId = checkoutMapsBySession[selectedSession];
+
+  const activeSessionOption =
+    SESSION_OPTIONS.find((opt) => opt.key === selectedSession) ?? SESSION_OPTIONS[1];
 
   const accountRows: AccountRow[] = useMemo(() => {
     const map = new Map<string, AccountRow>();
@@ -307,23 +380,27 @@ export function StaffCheckoutView({
     return accountRows.filter((row) => row.fullName.toLowerCase().includes(q));
   }, [accountRows, searchQuery]);
 
+  const draftKeyFor = (vbUserId: string) => `${selectedSession}:${vbUserId}`;
+
   const handleTimeDraftChange = (vbUserId: string, nextValue: string) => {
     setSaveMessage(null);
     setSaveError(null);
+    const key = draftKeyFor(vbUserId);
     setDraftTimes((prev) => ({
       ...prev,
-      [vbUserId]: nextValue,
+      [key]: nextValue,
     }));
   };
 
   const handleTimeBlur = (staff: AccountRow) => {
-    const raw = draftTimes[staff.vbUserId];
+    const key = draftKeyFor(staff.vbUserId);
+    const raw = draftTimes[key];
     if (raw === undefined || !raw.trim()) return;
     const normalized = normalizeCheckoutTimeInput(raw);
     if (normalized) {
       setDraftTimes((prev) => ({
         ...prev,
-        [staff.vbUserId]: normalized,
+        [key]: normalized,
       }));
     }
   };
@@ -331,14 +408,15 @@ export function StaffCheckoutView({
   const handleSaveRow = async (staff: AccountRow) => {
     if (!effectiveBranchId || !workDate || savingUserId) return;
 
+    const key = draftKeyFor(staff.vbUserId);
     const savedRec = checkoutByUserId.get(staff.vbUserId);
-    const rawInput = draftTimes[staff.vbUserId] ?? savedRec?.checkoutTime ?? '';
+    const rawInput = draftTimes[key] ?? savedRec?.checkoutTime ?? '';
     const normalized = normalizeCheckoutTimeInput(rawInput);
 
     if (!normalized) {
       setSaveMessage(null);
       setSaveError(
-        `Giờ về của ${staff.fullName} chưa đúng định dạng 24 giờ (ví dụ 18:15 hoặc 1815).`,
+        `Giờ về buổi ${activeSessionOption.label} của ${staff.fullName} chưa đúng định dạng 24 giờ (ví dụ ${activeSessionOption.placeholder}).`,
       );
       return;
     }
@@ -351,6 +429,7 @@ export function StaffCheckoutView({
       await saveStaffCheckoutForDay({
         branchId: effectiveBranchId,
         workDate,
+        session: selectedSession,
         vbUserId: staff.vbUserId,
         vbUsername: staff.username || staff.vbUserId,
         staffCode: staff.staffCode,
@@ -360,10 +439,10 @@ export function StaffCheckoutView({
 
       setDraftTimes((prev) => ({
         ...prev,
-        [staff.vbUserId]: normalized,
+        [key]: normalized,
       }));
       setSaveMessage(
-        `Đã lưu giờ về ${normalized} cho ${staff.fullName} (${formatDisplayDate(workDate)}).`,
+        `Đã lưu giờ về buổi ${activeSessionOption.label} (${normalized}) cho ${staff.fullName} ngày ${formatDisplayDate(workDate)}.`,
       );
       await loadDailyBoard();
     } catch (err) {
@@ -389,6 +468,7 @@ export function StaffCheckoutView({
     onExportDataChange({
       branchName: activeBranch?.name ?? 'Co_so',
       workDate,
+      sessionLabel: activeSessionOption.label,
       rows: accountRows.map((staff, index) => ({
         stt: index + 1,
         fullName: staff.fullName,
@@ -400,6 +480,7 @@ export function StaffCheckoutView({
     effectiveBranchId,
     activeBranch,
     workDate,
+    activeSessionOption.label,
     tableLoading,
     accountRows,
     checkoutByUserId,
@@ -408,6 +489,37 @@ export function StaffCheckoutView({
   const canExportTable = Boolean(
     effectiveBranchId && workDate && !tableLoading && !exporting && accountRows.length > 0,
   );
+
+  const canExportImages = Boolean(
+    effectiveBranchId && workDate && !tableLoading && !exportingImages && accountRows.length > 0,
+  );
+
+  const handleExportImages = async () => {
+    if (!canExportImages) return;
+    setSaveError(null);
+    setExportingImages(true);
+    try {
+      const images = await exportStaffCheckoutsToImages({
+        branchName: activeBranch?.name ?? 'Co_so',
+        workDate,
+        sessionLabel: activeSessionOption.label,
+        rows: accountRows.map((staff, index) => ({
+          stt: index + 1,
+          fullName: staff.fullName,
+          checkoutTime: checkoutByUserId.get(staff.vbUserId)?.checkoutTime ?? '',
+        })),
+      });
+      setGeneratedImagesSessionLabel(activeSessionOption.label);
+      setGeneratedImages(images);
+      void downloadAllCheckoutImages(images);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Xuất file ảnh thất bại. Vui lòng thử lại.',
+      );
+    } finally {
+      setExportingImages(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -562,25 +674,90 @@ export function StaffCheckoutView({
         )}
       </section>
 
-      {/* Compact Table: STT | HỌ TÊN | GIỜ VỀ | THAO TÁC */}
+      {/* Compact Table: Sáng / Chiều / Tối + STT | HỌ TÊN | GIỜ VỀ | THAO TÁC */}
       <section className="w-full max-w-2xl bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+        {/* Session Switcher: Sáng | Chiều | Tối */}
+        <div
+          role="tablist"
+          aria-label="Chọn buổi báo giờ về"
+          className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/80"
+        >
+          {SESSION_OPTIONS.map((opt) => {
+            const isActive = opt.key === selectedSession;
+            const reportedInSession = checkoutMapsBySession[opt.key].size;
+            const SessionIcon =
+              opt.key === 'morning' ? Sun : opt.key === 'afternoon' ? Sunset : Moon;
+
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => {
+                  setSelectedSession(opt.key);
+                  setSaveMessage(null);
+                  setSaveError(null);
+                }}
+                className={`relative flex items-center justify-center gap-2 py-3 px-3 text-sm font-semibold transition-colors border-r last:border-r-0 border-slate-200 ${
+                  isActive
+                    ? 'bg-white text-teal-700'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                }`}
+              >
+                <SessionIcon
+                  className={`w-4 h-4 shrink-0 ${isActive ? 'text-teal-700' : 'text-slate-400'}`}
+                  aria-hidden="true"
+                />
+                <span>{opt.label}</span>
+                <span
+                  className={`text-xs font-mono-tabular ${
+                    isActive ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                >
+                  ({reportedInSession})
+                </span>
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 h-0.5 bg-teal-700"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <span>
-            Ngày <strong className="font-mono-tabular text-slate-900">{formatDisplayDate(workDate)}</strong> ·{' '}
+            Buổi <strong className="text-slate-900">{activeSessionOption.label}</strong> · Ngày{' '}
+            <strong className="font-mono-tabular text-slate-900">{formatDisplayDate(workDate)}</strong> ·{' '}
             <strong className="font-mono-tabular text-slate-900">{accountRows.length}</strong> nhân sự ·{' '}
-            <strong className="font-mono-tabular text-teal-700">{checkouts.length}</strong> đã báo giờ về
+            <strong className="font-mono-tabular text-teal-700">{checkoutByUserId.size}</strong> đã báo giờ về
           </span>
-          {onRequestExport && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onRequestExport}
-              disabled={!canExportTable}
-              className="h-8 inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 transition-colors disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              onClick={() => void handleExportImages()}
+              disabled={!canExportImages}
+              title={`Xuất buổi ${activeSessionOption.label} thành nhiều ảnh PNG (tối đa 10 nhân sự mỗi ảnh)`}
+              className="h-8 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+              <Images className="w-3.5 h-3.5" aria-hidden="true" />
+              {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
             </button>
-          )}
+            {onRequestExport && (
+              <button
+                type="button"
+                onClick={onRequestExport}
+                disabled={!canExportTable}
+                className="h-8 inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white hover:bg-teal-800 transition-colors disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+              </button>
+            )}
+          </div>
         </div>
 
         {!effectiveBranchId ? (
@@ -628,12 +805,13 @@ export function StaffCheckoutView({
               <tbody className="divide-y divide-slate-200 bg-white">
                 {filteredRows.map((staff, idx) => {
                   const savedRec = checkoutByUserId.get(staff.vbUserId);
-                  const inputValue = draftTimes[staff.vbUserId] ?? savedRec?.checkoutTime ?? '';
+                  const inputValue =
+                    draftTimes[draftKeyFor(staff.vbUserId)] ?? savedRec?.checkoutTime ?? '';
                   const isSavingThis = savingUserId === staff.vbUserId;
 
                   return (
                     <tr
-                      key={staff.vbUserId}
+                      key={`${selectedSession}_${staff.vbUserId}`}
                       className={staff.isCurrentUser ? 'bg-red-50/45' : 'hover:bg-slate-50/70'}
                     >
                       <td
@@ -659,8 +837,8 @@ export function StaffCheckoutView({
                           type="text"
                           inputMode="numeric"
                           maxLength={5}
-                          placeholder="HH:mm"
-                          aria-label={`Giờ về của ${staff.fullName}`}
+                          placeholder={activeSessionOption.placeholder}
+                          aria-label={`Giờ về buổi ${activeSessionOption.label} của ${staff.fullName}`}
                           value={inputValue}
                           onChange={(e) => handleTimeDraftChange(staff.vbUserId, e.target.value)}
                           onBlur={() => handleTimeBlur(staff)}
@@ -692,6 +870,14 @@ export function StaffCheckoutView({
           </div>
         )}
       </section>
+
+      {generatedImages && (
+        <CheckoutImagesModal
+          images={generatedImages}
+          sessionLabel={generatedImagesSessionLabel}
+          onClose={() => setGeneratedImages(null)}
+        />
+      )}
     </div>
   );
 }

@@ -23,6 +23,12 @@
           "maxLength": 7,
           "pattern": "^\\d{4}-\\d{2}$"
         },
+        "session": {
+          "type": "string",
+          "description": "Buổi làm việc: morning (Sáng), afternoon (Chiều), evening (Tối).",
+          "enum": ["morning", "afternoon", "evening"],
+          "maxLength": 16
+        },
         "vbUserId": {
           "type": "string",
           "description": "ID tài khoản Việt Bắc của nhân sự.",
@@ -70,6 +76,7 @@
         "branchId",
         "workDate",
         "yearMonth",
+        "session",
         "vbUserId",
         "vbUsername",
         "staffCode",
@@ -144,7 +151,7 @@
       "schema": {
         "$ref": "#/entities/StaffCheckout"
       },
-      "description": "Lưu giờ về trong ngày theo khóa {branchId}_{workDate}_{vbUserId}, xóa sau 2 ngày."
+      "description": "Lưu giờ về trong ngày theo từng buổi (Sáng/Chiều/Tối) với khóa {branchId}_{workDate}_{session}_{vbUserId}, xóa sau 2 ngày."
     },
     "/branch_staff/{staffKey}": {
       "schema": {

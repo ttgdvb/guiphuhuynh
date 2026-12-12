@@ -23,6 +23,7 @@ service cloud.firestore {
         'branchId',
         'workDate',
         'yearMonth',
+        'session',
         'vbUserId',
         'vbUsername',
         'staffCode',
@@ -36,6 +37,7 @@ service cloud.firestore {
         'branchId',
         'workDate',
         'yearMonth',
+        'session',
         'vbUserId',
         'vbUsername',
         'staffCode',
@@ -49,6 +51,7 @@ service cloud.firestore {
       data.workDate is string && data.workDate.size() == 10 && data.workDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
       data.yearMonth is string && data.yearMonth.size() == 7 && data.yearMonth.matches('^\\d{4}-\\d{2}$') &&
       data.workDate.matches('^' + data.yearMonth + '-\\d{2}$') &&
+      data.session is string && data.session.size() <= 16 && data.session in ['morning', 'afternoon', 'evening'] &&
       data.vbUserId is string && data.vbUserId.size() >= 1 && data.vbUserId.size() <= 64 && data.vbUserId.matches('^[a-zA-Z0-9_\\-]+$') &&
       data.vbUsername is string && data.vbUsername.size() >= 1 && data.vbUsername.size() <= 100 &&
       data.staffCode is string && data.staffCode.size() <= 64 &&
@@ -100,7 +103,7 @@ service cloud.firestore {
 
       allow create: if isValidId(checkoutId) &&
         isValidStaffCheckout(incoming()) &&
-        checkoutId == incoming().branchId + '_' + incoming().workDate + '_' + incoming().vbUserId &&
+        checkoutId == incoming().branchId + '_' + incoming().workDate + '_' + incoming().session + '_' + incoming().vbUserId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -109,6 +112,7 @@ service cloud.firestore {
         incoming().branchId == existing().branchId &&
         incoming().workDate == existing().workDate &&
         incoming().yearMonth == existing().yearMonth &&
+        incoming().session == existing().session &&
         incoming().vbUserId == existing().vbUserId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&

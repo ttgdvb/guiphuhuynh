@@ -19,6 +19,7 @@ export interface StaffCheckoutExportRow {
 export interface StaffCheckoutsExportInput {
   branchName: string;
   workDate: string;
+  sessionLabel?: string;
   rows: StaffCheckoutExportRow[];
 }
 
@@ -276,7 +277,8 @@ export async function exportStaffCheckoutsToExcel(
   workbook.creator = 'Trung tâm giáo dục Việt Bắc';
   workbook.created = new Date();
 
-  const sheetName = sanitizeSheetName(`Gio ve ${formatFileDate(input.workDate)}`);
+  const sessionTag = input.sessionLabel ? ` ${input.sessionLabel}` : '';
+  const sheetName = sanitizeSheetName(`Gio ve${sessionTag} ${formatFileDate(input.workDate)}`);
   const worksheet = workbook.addWorksheet(sheetName, {
     views: [{ showGridLines: true }],
   });
@@ -300,8 +302,11 @@ export async function exportStaffCheckoutsToExcel(
   };
   titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
+  const sessionPrefix = input.sessionLabel
+    ? `BUỔI ${input.sessionLabel.toUpperCase()} · `
+    : '';
   const dateCell = worksheet.getCell('A2');
-  dateCell.value = `NGÀY ${formatDisplayDate(input.workDate)}`;
+  dateCell.value = `${sessionPrefix}NGÀY ${formatDisplayDate(input.workDate)}`;
   dateCell.font = {
     name: FONT_NAME,
     size: 11,
@@ -390,7 +395,8 @@ export async function exportStaffCheckoutsToExcel(
   ];
 
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
-  const filename = `Bao_gio_ve_${safeBranch}_${formatFileDate(input.workDate)}.xlsx`;
+  const safeSession = input.sessionLabel ? `_${sanitizeSegment(input.sessionLabel)}` : '';
+  const filename = `Bao_gio_ve${safeSession}_${safeBranch}_${formatFileDate(input.workDate)}.xlsx`;
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {

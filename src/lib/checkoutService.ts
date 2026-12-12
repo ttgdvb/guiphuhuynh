@@ -13,7 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { BranchUser, StaffCheckoutRecord } from '../types/report';
+import type { BranchUser, CheckoutSession, StaffCheckoutRecord } from '../types/report';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 
 const COLLECTION_NAME = 'staff_checkouts';
@@ -25,14 +25,36 @@ const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const WORK_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const YEAR_MONTH_PATTERN = /^\d{4}-\d{2}$/;
 const TIME_24H_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const VALID_SESSIONS: ReadonlySet<CheckoutSession> = new Set([
+  'morning',
+  'afternoon',
+  'evening',
+]);
 
-export function buildCheckoutDocId(branchId: string, workDate: string, vbUserId: string): string {
-  return `${branchId}_${workDate}_${vbUserId}`;
+export function inferSessionFromTime(checkoutTime?: string): CheckoutSession {
+  if (checkoutTime && TIME_24H_PATTERN.test(checkoutTime)) {
+    const [h, m] = checkoutTime.split(':').map(Number);
+    const totalMinutes = h * 60 + m;
+    if (totalMinutes < 12 * 60 + 30) return 'morning';
+    if (totalMinutes < 18 * 60) return 'afternoon';
+    return 'evening';
+  }
+  return 'afternoon';
+}
+
+export function buildCheckoutDocId(
+  branchId: string,
+  workDate: string,
+  session: CheckoutSession,
+  vbUserId: string,
+): string {
+  return `${branchId}_${workDate}_${session}_${vbUserId}`;
 }
 
 export interface SaveStaffCheckoutInput {
   branchId: string;
   workDate: string;
+  session: CheckoutSession;
   vbUserId: string;
   vbUsername: string;
   staffCode: string;
@@ -88,6 +110,7 @@ export async function saveStaffCheckoutForDay(input: SaveStaffCheckoutInput): Pr
   const branchId = input.branchId.trim();
   const workDate = input.workDate.trim();
   const yearMonth = workDate.slice(0, 7);
+  const session = input.session;
   const vbUserId = input.vbUserId.trim();
   const vbUsername = input.vbUsername.trim().slice(0, 100);
   const staffCode = input.staffCode.trim().slice(0, 64);
@@ -100,6 +123,9 @@ export async function saveStaffCheckoutForDay(input: SaveStaffCheckoutInput): Pr
   if (!WORK_DATE_PATTERN.test(workDate) || !YEAR_MONTH_PATTERN.test(yearMonth)) {
     throw new Error('Ngày làm việc không hợp lệ.');
   }
+  if (!VALID_SESSIONS.has(session)) {
+    throw new Error('Buổi báo giờ về không hợp lệ.');
+  }
   if (!SAFE_ID_PATTERN.test(vbUserId)) {
     throw new Error('Mã nhân sự không hợp lệ.');
   }
@@ -111,7 +137,7 @@ export async function saveStaffCheckoutForDay(input: SaveStaffCheckoutInput): Pr
   }
 
   const expiresAt = Timestamp.fromMillis(Date.now() + TWO_DAYS_MS);
-  const docId = buildCheckoutDocId(branchId, workDate, vbUserId);
+  const docId = buildCheckoutDocId(branchId, workDate, session, vbUserId);
   const docRef = doc(db, COLLECTION_NAME, docId);
   const path = `${COLLECTION_NAME}/${docId}`;
 
@@ -129,6 +155,7 @@ export async function saveStaffCheckoutForDay(input: SaveStaffCheckoutInput): Pr
         branchId,
         workDate,
         yearMonth,
+        session,
         vbUserId,
         vbUsername,
         staffCode,
@@ -176,9 +203,19 @@ export async function listDailyStaffCheckouts(
     const nowMs = Date.now();
     const results: StaffCheckoutRecord[] = [];
     for (const d of snap.docs) {
-      const data = d.data() as Omit<StaffCheckoutRecord, 'id'>;
-      if (!isCheckoutExpired(data, nowMs)) {
-        results.push({ id: d.id, ...data });
+      const rawData = d.data() as Omit<StaffCheckoutRecord, 'id' | 'session'> & {
+        session?: unknown;
+      };
+      if (!isCheckoutExpired(rawData, nowMs)) {
+        const resolvedSession: CheckoutSession =
+          typeof rawData.session === 'string' && VALID_SESSIONS.has(rawData.session as CheckoutSession)
+            ? (rawData.session as CheckoutSession)
+            : inferSessionFromTime(rawData.checkoutTime);
+        results.push({
+          id: d.id,
+          ...rawData,
+          session: resolvedSession,
+        });
       }
     }
     return results;

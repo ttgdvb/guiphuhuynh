@@ -102,11 +102,14 @@ export interface BranchUser {
   } | null;
 }
 
+export type CheckoutSession = 'morning' | 'afternoon' | 'evening';
+
 export interface StaffCheckoutRecord {
   id: string;
   branchId: string;
   workDate: string;
   yearMonth: string;
+  session: CheckoutSession;
   vbUserId: string;
   vbUsername: string;
   staffCode: string;
