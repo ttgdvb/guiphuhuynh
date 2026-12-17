@@ -9,12 +9,18 @@ import {
 interface CheckoutImagesModalProps {
   images: GeneratedCheckoutImage[];
   sessionLabel?: string;
+  title?: string;
+  itemUnitLabel?: string;
+  wide?: boolean;
   onClose: () => void;
 }
 
 export function CheckoutImagesModal({
   images,
   sessionLabel,
+  title,
+  itemUnitLabel = 'nhân sự',
+  wide = false,
   onClose,
 }: CheckoutImagesModalProps) {
   const [copiedPage, setCopiedPage] = useState<number | null>(null);
@@ -72,7 +78,9 @@ export function CheckoutImagesModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl max-h-[90vh] rounded-xl bg-white border border-slate-200 shadow-xl flex flex-col overflow-hidden">
+      <div
+        className={`w-full ${wide ? 'max-w-5xl' : 'max-w-3xl'} max-h-[90vh] rounded-xl bg-white border border-slate-200 shadow-xl flex flex-col overflow-hidden`}
+      >
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
           <div className="flex items-center gap-2.5">
             <Images className="w-5 h-5 text-teal-700 shrink-0" aria-hidden="true" />
@@ -81,7 +89,9 @@ export function CheckoutImagesModal({
                 id="checkout-images-modal-title"
                 className="text-sm font-bold text-slate-900"
               >
-                Xuất ảnh báo giờ về{sessionLabel ? ` · Buổi ${sessionLabel}` : ''} ({images.length} ảnh · tối đa 10 nhân sự/ảnh)
+                {title ||
+                  `Xuất ảnh báo giờ về${sessionLabel ? ` · Buổi ${sessionLabel}` : ''}`}{' '}
+                ({images.length} ảnh · tối đa 10 {itemUnitLabel}/ảnh)
               </h2>
               <p className="text-xs text-slate-500">
                 Nếu trình duyệt chặn tải nhiều file cùng lúc, bạn có thể bấm tải hoặc sao chép từng ảnh bên dưới.
@@ -126,7 +136,7 @@ export function CheckoutImagesModal({
                   <div className="text-xs font-semibold text-slate-800">
                     Ảnh {img.pageIndex + 1}/{img.totalPages}{' '}
                     <span className="font-normal text-slate-500">
-                      (STT {img.startStt}–{img.endStt} · {img.rowCount} nhân sự)
+                      (STT {img.startStt}–{img.endStt} · {img.rowCount} {itemUnitLabel})
                     </span>
                   </div>
 
@@ -165,7 +175,7 @@ export function CheckoutImagesModal({
                 <div className="p-3 bg-slate-100/60 flex justify-center">
                   <img
                     src={img.dataUrl}
-                    alt={`Báo cáo giờ về ảnh ${img.pageIndex + 1}/${img.totalPages}`}
+                    alt={`${title || 'Báo cáo'} ảnh ${img.pageIndex + 1}/${img.totalPages}`}
                     className="max-w-full h-auto rounded border border-slate-200 bg-white shadow-xs"
                   />
                 </div>

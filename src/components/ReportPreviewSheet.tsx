@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, FileSpreadsheet, Search, X } from 'lucide-react';
+import { AlertTriangle, FileSpreadsheet, Images, Search, X } from 'lucide-react';
 import {
   buildExportFilename,
   formatDisplayDate,
@@ -24,6 +24,8 @@ interface ReportPreviewSheetProps {
   onStudentFilterChange: (mode: StudentFilterMode) => void;
   onToggleReinforcement: (studentId: number, currentValue: boolean) => void;
   onRetryAttendance: () => void;
+  onRequestExportImages?: () => void;
+  exportingImages?: boolean;
 }
 
 export function ReportPreviewSheet({
@@ -37,6 +39,8 @@ export function ReportPreviewSheet({
   onStudentFilterChange,
   onToggleReinforcement,
   onRetryAttendance,
+  onRequestExportImages,
+  exportingImages = false,
 }: ReportPreviewSheetProps) {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -215,6 +219,19 @@ export function ReportPreviewSheet({
                 </button>
               )}
             </div>
+
+            {onRequestExportImages && (
+              <button
+                type="button"
+                onClick={onRequestExportImages}
+                disabled={rows.length === 0 || exportingImages}
+                title="Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa 10 học sinh mỗi ảnh)"
+                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <Images className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
+              </button>
+            )}
           </div>
         </div>
 

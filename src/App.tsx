@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Download, LogOut } from 'lucide-react';
+import { CheckCircle2, Download, Images, LogOut } from 'lucide-react';
+import { CheckoutImagesModal } from './components/CheckoutImagesModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginForm } from './components/LoginForm';
 import { ReportPreviewSheet } from './components/ReportPreviewSheet';
@@ -15,10 +16,15 @@ import {
   setOnUnauthorized,
 } from './lib/api';
 import {
+  downloadAllCheckoutImages,
+  type GeneratedCheckoutImage,
+} from './lib/checkoutImageExport';
+import {
   exportReportToExcel,
   exportStaffCheckoutsToExcel,
   type StaffCheckoutsExportInput,
 } from './lib/excelExport';
+import { exportReportToImages } from './lib/reportImageExport';
 import {
   buildReportRows,
   filterValidSessions,
@@ -65,6 +71,10 @@ export default function App() {
   const [studentFilter, setStudentFilter] = useState<StudentFilterMode>('all');
   const [manualOverrides, setManualOverrides] = useState<Record<number, boolean>>({});
   const [exporting, setExporting] = useState(false);
+  const [exportingReportImages, setExportingReportImages] = useState(false);
+  const [generatedReportImages, setGeneratedReportImages] =
+    useState<GeneratedCheckoutImage[] | null>(null);
+  const [generatedReportImagesTitle, setGeneratedReportImagesTitle] = useState('');
   const [exportSuccessFile, setExportSuccessFile] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [staffCheckoutExportData, setStaffCheckoutExportData] =
@@ -323,6 +333,33 @@ export default function App() {
     }
   };
 
+  const handleExportReportImages = async () => {
+    if (!attendance || !selectedSession || exportingReportImages || reportRows.length === 0) return;
+    setExportingReportImages(true);
+    setExportError(null);
+    setExportSuccessFile(null);
+
+    try {
+      const className = attendance.className || selectedSession.className;
+      const images = await exportReportToImages({
+        branchName: selectedBranch?.name ?? '',
+        className,
+        sessionDate: attendance.date || selectedSession.date || selectedDate,
+        startTime: selectedSession.startTime,
+        rows: reportRows,
+      });
+      setGeneratedReportImagesTitle(`Xuất ảnh kết quả học · Lớp ${className}`);
+      setGeneratedReportImages(images);
+      void downloadAllCheckoutImages(images);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Xuất file ảnh thất bại. Vui lòng thử lại.',
+      );
+    } finally {
+      setExportingReportImages(false);
+    }
+  };
+
   const handleExportCheckoutsExcel = useCallback(async () => {
     if (!staffCheckoutExportData || exporting || staffCheckoutExportData.rows.length === 0) return;
     setExporting(true);
@@ -382,6 +419,14 @@ export default function App() {
       selectedSession &&
       !attendanceLoading &&
       !exporting &&
+      reportRows.length > 0,
+  );
+
+  const canExportDailyImages = Boolean(
+    attendance &&
+      selectedSession &&
+      !attendanceLoading &&
+      !exportingReportImages &&
       reportRows.length > 0,
   );
 
@@ -456,15 +501,27 @@ export default function App() {
               </button>
 
               {activeTab === 'daily_report' && (
-                <button
-                  type="button"
-                  onClick={handleExportExcel}
-                  disabled={!canExportDaily}
-                  className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-4 h-4" aria-hidden="true" />
-                  {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportReportImages()}
+                    disabled={!canExportDailyImages}
+                    title="Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa 10 học sinh mỗi ảnh)"
+                    className="hidden sm:inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                  >
+                    <Images className="w-4 h-4" aria-hidden="true" />
+                    {exportingReportImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    disabled={!canExportDaily}
+                    className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+                  </button>
+                </>
               )}
 
               {activeTab === 'staff_checkouts' && (
@@ -584,6 +641,8 @@ export default function App() {
                     void loadAttendanceForSession(selectedBranchId, selectedSession);
                   }
                 }}
+                onRequestExportImages={() => void handleExportReportImages()}
+                exportingImages={exportingReportImages}
               />
             </div>
           )}
@@ -601,6 +660,16 @@ export default function App() {
             />
           )}
         </main>
+
+        {generatedReportImages && (
+          <CheckoutImagesModal
+            images={generatedReportImages}
+            title={generatedReportImagesTitle}
+            itemUnitLabel="học sinh"
+            wide
+            onClose={() => setGeneratedReportImages(null)}
+          />
+        )}
       </div>
     </ErrorBoundary>
   );
