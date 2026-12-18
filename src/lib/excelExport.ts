@@ -200,11 +200,11 @@ export async function exportReportToExcel(input: ExcelExportInput): Promise<stri
 
     const makeupCell = excelRow.getCell(5);
     makeupCell.font = { name: FONT_NAME, size: 11, bold: true };
-    makeupCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    makeupCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
 
     const reinforcementCell = excelRow.getCell(6);
     reinforcementCell.font = { name: FONT_NAME, size: 11, bold: true };
-    reinforcementCell.alignment = { horizontal: 'center', vertical: 'middle' };
+    reinforcementCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
 
     const noteCell = excelRow.getCell(7);
     noteCell.font = { name: FONT_NAME, size: 11 };
@@ -217,6 +217,8 @@ export async function exportReportToExcel(input: ExcelExportInput): Promise<stri
     const estimatedLines = Math.max(
       1,
       Math.ceil((row.remark || '').length / 34),
+      Math.ceil((row.makeupSchedule || '').length / 20),
+      Math.ceil((row.reinforcementSchedule || '').length / 20),
     );
     excelRow.height = Math.max(22, estimatedLines * 16 + 6);
   });

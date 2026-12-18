@@ -70,6 +70,11 @@ export interface ReinforcementRule {
   includeNullScore: boolean;
 }
 
+export interface StudentScheduleOverride {
+  makeupSchedule?: string;
+  reinforcementSchedule?: string;
+}
+
 export interface ReportRow {
   stt: number;
   studentId: number;
@@ -81,6 +86,8 @@ export interface ReportRow {
   remark: string;
   makeupSchedule: string;
   reinforcementSchedule: string;
+  autoMakeupSchedule: string;
+  autoReinforcementSchedule: string;
   autoReinforcement: boolean;
   isManuallyOverridden: boolean;
   note: string;

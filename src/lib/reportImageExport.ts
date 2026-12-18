@@ -100,6 +100,8 @@ interface MeasuredRowLayout {
   row: ReportRow;
   nameLines: string[];
   remarkLines: string[];
+  makeupLines: string[];
+  reinforcementLines: string[];
   noteLines: string[];
   height: number;
 }
@@ -160,10 +162,37 @@ async function renderReportPageToImage(params: {
     const remarkLines = wrapTextLines(measureCtx, row.remark, colWidths[3] - cellPadX * 2);
     const noteLines = wrapTextLines(measureCtx, row.note, colWidths[6] - cellPadX * 2);
 
-    const maxLines = Math.max(1, nameLines.length, remarkLines.length, noteLines.length);
+    measureCtx.font = `bold 13.5px ${fontSerif}`;
+    const makeupLines = wrapTextLines(
+      measureCtx,
+      row.makeupSchedule,
+      colWidths[4] - cellPadX * 2,
+    );
+    const reinforcementLines = wrapTextLines(
+      measureCtx,
+      row.reinforcementSchedule,
+      colWidths[5] - cellPadX * 2,
+    );
+
+    const maxLines = Math.max(
+      1,
+      nameLines.length,
+      remarkLines.length,
+      makeupLines.length,
+      reinforcementLines.length,
+      noteLines.length,
+    );
     const height = Math.max(minRowHeight, maxLines * lineHeight + cellPadY * 2);
 
-    return { row, nameLines, remarkLines, noteLines, height };
+    return {
+      row,
+      nameLines,
+      remarkLines,
+      makeupLines,
+      reinforcementLines,
+      noteLines,
+      height,
+    };
   });
 
   const rowsTotalHeight = measuredRows.reduce((sum, r) => sum + r.height, 0);
@@ -285,9 +314,36 @@ async function renderReportPageToImage(params: {
     });
   };
 
+  // Helper to draw vertically centered multi-line centered text
+  const drawWrappedCenter = (
+    lines: string[],
+    colIndex: number,
+    rowTop: number,
+    rowH: number,
+  ) => {
+    const blockHeight = lines.length * lineHeight;
+    const startY = rowTop + (rowH - blockHeight) / 2 + lineHeight / 2;
+    const midX = (colXs[colIndex] + colXs[colIndex + 1]) / 2;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    lines.forEach((line, i) => {
+      if (line) {
+        ctx.fillText(line, midX, startY + i * lineHeight);
+      }
+    });
+  };
+
   // Data rows
   measuredRows.forEach((layout, index) => {
-    const { row, nameLines, remarkLines, noteLines, height: rowH } = layout;
+    const {
+      row,
+      nameLines,
+      remarkLines,
+      makeupLines,
+      reinforcementLines,
+      noteLines,
+      height: rowH,
+    } = layout;
     const rowY = y;
 
     ctx.fillStyle = index % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
@@ -334,24 +390,12 @@ async function renderReportPageToImage(params: {
     // 4: HỌC BÙ
     ctx.fillStyle = '#0F172A';
     ctx.font = `bold 13.5px ${fontSerif}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(
-      fitTextToWidth(ctx, row.makeupSchedule || '', colWidths[4] - 12),
-      (colXs[4] + colXs[5]) / 2,
-      midY,
-    );
+    drawWrappedCenter(makeupLines, 4, rowY, rowH);
 
     // 5: TĂNG CƯỜNG
     ctx.fillStyle = '#0F172A';
     ctx.font = `bold 13.5px ${fontSerif}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(
-      fitTextToWidth(ctx, row.reinforcementSchedule || '', colWidths[5] - 12),
-      (colXs[5] + colXs[6]) / 2,
-      midY,
-    );
+    drawWrappedCenter(reinforcementLines, 5, rowY, rowH);
 
     // 6: GHI CHÚ
     ctx.fillStyle = '#0F172A';

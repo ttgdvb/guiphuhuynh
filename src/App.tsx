@@ -27,6 +27,7 @@ import {
 import { exportReportToImages } from './lib/reportImageExport';
 import {
   buildReportRows,
+  computeFollowUpSchedule,
   filterValidSessions,
   getDefaultStudentFilter,
   getTodayVietnamDate,
@@ -40,6 +41,7 @@ import type {
   MainTab,
   ReinforcementRule,
   StudentFilterMode,
+  StudentScheduleOverride,
 } from './types/report';
 
 export default function App() {
@@ -69,7 +71,10 @@ export default function App() {
     includeNullScore: false,
   });
   const [studentFilter, setStudentFilter] = useState<StudentFilterMode>('all');
-  const [manualOverrides, setManualOverrides] = useState<Record<number, boolean>>({});
+  const [customFollowUpText, setCustomFollowUpText] = useState<string | null>(null);
+  const [manualOverrides, setManualOverrides] = useState<Record<number, StudentScheduleOverride>>(
+    {},
+  );
   const [exporting, setExporting] = useState(false);
   const [exportingReportImages, setExportingReportImages] = useState(false);
   const [generatedReportImages, setGeneratedReportImages] =
@@ -254,6 +259,7 @@ export default function App() {
   const handleDateChange = (nextDate: string) => {
     if (nextDate === selectedDate) return;
     setSelectedDate(nextDate);
+    setCustomFollowUpText(null);
   };
 
   const handleBranchChange = (nextBranchId: string) => {
@@ -285,26 +291,49 @@ export default function App() {
     [branches, selectedBranchId],
   );
 
+  const effectiveSessionDate = attendance?.date || selectedSession?.date || selectedDate;
+  const effectiveFollowUpText = useMemo(
+    () =>
+      customFollowUpText !== null
+        ? customFollowUpText
+        : computeFollowUpSchedule(effectiveSessionDate),
+    [customFollowUpText, effectiveSessionDate],
+  );
+
   const reportRows = useMemo(() => {
     if (!attendance?.students) return [];
-    const sessionDate = attendance.date || selectedSession?.date || selectedDate;
     return buildReportRows(
       attendance.students,
-      sessionDate,
+      effectiveSessionDate,
       rule,
       manualOverrides,
       studentFilter,
+      effectiveFollowUpText,
     );
-  }, [attendance, selectedSession, selectedDate, rule, manualOverrides, studentFilter]);
+  }, [
+    attendance,
+    effectiveSessionDate,
+    rule,
+    manualOverrides,
+    studentFilter,
+    effectiveFollowUpText,
+  ]);
 
   const manualOverrideCount = useMemo(() => {
     return reportRows.filter((row) => row.isManuallyOverridden).length;
   }, [reportRows]);
 
-  const handleToggleReinforcement = (studentId: number, currentValue: boolean) => {
+  const handleUpdateSchedule = (
+    studentId: number,
+    field: 'makeupSchedule' | 'reinforcementSchedule',
+    value: string,
+  ) => {
     setManualOverrides((prev) => ({
       ...prev,
-      [studentId]: !currentValue,
+      [studentId]: {
+        ...prev[studentId],
+        [field]: value,
+      },
     }));
     setExportSuccessFile(null);
   };
@@ -611,6 +640,11 @@ export default function App() {
                   setRule(next);
                   setExportSuccessFile(null);
                 }}
+                followUpText={effectiveFollowUpText}
+                onFollowUpTextChange={(next) => {
+                  setCustomFollowUpText(next);
+                  setExportSuccessFile(null);
+                }}
                 manualOverrideCount={manualOverrideCount}
                 onClearOverrides={() => {
                   setManualOverrides({});
@@ -630,12 +664,13 @@ export default function App() {
                 attendanceLoading={attendanceLoading}
                 attendanceError={attendanceError}
                 rows={reportRows}
+                defaultFollowUpText={effectiveFollowUpText}
                 studentFilter={studentFilter}
                 onStudentFilterChange={(mode) => {
                   setStudentFilter(mode);
                   setExportSuccessFile(null);
                 }}
-                onToggleReinforcement={handleToggleReinforcement}
+                onUpdateSchedule={handleUpdateSchedule}
                 onRetryAttendance={() => {
                   if (selectedBranchId && selectedSession) {
                     void loadAttendanceForSession(selectedBranchId, selectedSession);

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, FileSpreadsheet, Images, Search, X } from 'lucide-react';
+import { AlertTriangle, FileSpreadsheet, Images, Plus, Search, X } from 'lucide-react';
 import {
   buildExportFilename,
   formatDisplayDate,
@@ -20,9 +20,14 @@ interface ReportPreviewSheetProps {
   attendanceLoading: boolean;
   attendanceError: string | null;
   rows: ReportRow[];
+  defaultFollowUpText: string;
   studentFilter: StudentFilterMode;
   onStudentFilterChange: (mode: StudentFilterMode) => void;
-  onToggleReinforcement: (studentId: number, currentValue: boolean) => void;
+  onUpdateSchedule: (
+    studentId: number,
+    field: 'makeupSchedule' | 'reinforcementSchedule',
+    value: string,
+  ) => void;
   onRetryAttendance: () => void;
   onRequestExportImages?: () => void;
   exportingImages?: boolean;
@@ -35,9 +40,10 @@ export function ReportPreviewSheet({
   attendanceLoading,
   attendanceError,
   rows,
+  defaultFollowUpText,
   studentFilter,
   onStudentFilterChange,
-  onToggleReinforcement,
+  onUpdateSchedule,
   onRetryAttendance,
   onRequestExportImages,
   exportingImages = false,
@@ -303,8 +309,11 @@ export function ReportPreviewSheet({
 
               <tbody>
                 {rows.map((row) => {
-                  const isPK = row.statusCode === 'P' || row.statusCode === 'K';
-                  const hasReinforcement = Boolean(row.reinforcementSchedule);
+                  const hasMakeup = Boolean(row.makeupSchedule.trim());
+                  const hasReinforcement = Boolean(row.reinforcementSchedule.trim());
+                  const isMakeupEdited = row.makeupSchedule !== row.autoMakeupSchedule;
+                  const isReinforcementEdited =
+                    row.reinforcementSchedule !== row.autoReinforcementSchedule;
                   const isMatched =
                     normalizedQuery.length > 0 &&
                     row.fullName.toLowerCase().includes(normalizedQuery);
@@ -337,32 +346,107 @@ export function ReportPreviewSheet({
                       <td className="border-r border-b border-slate-300 px-3 py-2 text-left whitespace-pre-wrap">
                         {row.remark}
                       </td>
-                      <td className="border-r border-b border-slate-300 px-3 py-2 text-center font-bold whitespace-nowrap">
-                        {row.makeupSchedule}
+                      <td
+                        className={`border-r border-b border-slate-300 px-1.5 py-1 text-center ${
+                          isMakeupEdited ? 'bg-amber-50/60' : ''
+                        }`}
+                      >
+                        <div className="group/cell relative flex items-center">
+                          <input
+                            type="text"
+                            value={row.makeupSchedule}
+                            onChange={(e) =>
+                              onUpdateSchedule(row.studentId, 'makeupSchedule', e.target.value)
+                            }
+                            aria-label={`Lịch học bù của ${row.fullName}`}
+                            placeholder=""
+                            className="w-full min-w-[148px] h-8 rounded px-2 pr-6 text-center font-sheet font-bold text-[15px] text-slate-900 bg-transparent hover:bg-amber-50/80 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 transition-colors"
+                          />
+                          {hasMakeup ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSchedule(row.studentId, 'makeupSchedule', '')
+                              }
+                              title="Xóa lịch học bù"
+                              aria-label={`Xóa lịch học bù của ${row.fullName}`}
+                              className="opacity-0 group-hover/cell:opacity-100 focus:opacity-100 absolute right-1 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-opacity"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            defaultFollowUpText && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSchedule(
+                                    row.studentId,
+                                    'makeupSchedule',
+                                    defaultFollowUpText,
+                                  )
+                                }
+                                title={`Điền nhanh: ${defaultFollowUpText}`}
+                                aria-label={`Điền nhanh lịch học bù cho ${row.fullName}`}
+                                className="opacity-0 group-hover/cell:opacity-100 focus:opacity-100 absolute right-1 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-opacity"
+                              >
+                                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )
+                          )}
+                        </div>
                       </td>
-                      <td className="border-r border-b border-slate-300 px-2 py-1.5 text-center whitespace-nowrap">
-                        {isPK ? (
-                          <span className="font-bold">{row.reinforcementSchedule}</span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onToggleReinforcement(row.studentId, hasReinforcement)
+                      <td
+                        className={`border-r border-b border-slate-300 px-1.5 py-1 text-center ${
+                          isReinforcementEdited ? 'bg-amber-50/60' : ''
+                        }`}
+                      >
+                        <div className="group/cell relative flex items-center">
+                          <input
+                            type="text"
+                            value={row.reinforcementSchedule}
+                            onChange={(e) =>
+                              onUpdateSchedule(
+                                row.studentId,
+                                'reinforcementSchedule',
+                                e.target.value,
+                              )
                             }
-                            title={
-                              hasReinforcement
-                                ? 'Nhấp để bỏ lịch tăng cường cho học sinh này'
-                                : 'Nhấp để thêm lịch tăng cường cho học sinh này'
-                            }
-                            className={`w-full min-h-[28px] px-2 py-0.5 rounded text-center transition-colors focus-visible:outline-2 focus-visible:outline-teal-600 ${
-                              hasReinforcement
-                                ? 'font-bold text-slate-900 hover:bg-amber-50'
-                                : 'text-transparent hover:text-slate-400 hover:bg-slate-100 font-sans text-xs'
-                            }`}
-                          >
-                            {hasReinforcement ? row.reinforcementSchedule : '+ Thêm'}
-                          </button>
-                        )}
+                            aria-label={`Lịch tăng cường của ${row.fullName}`}
+                            placeholder=""
+                            className="w-full min-w-[148px] h-8 rounded px-2 pr-6 text-center font-sheet font-bold text-[15px] text-slate-900 bg-transparent hover:bg-amber-50/80 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 transition-colors"
+                          />
+                          {hasReinforcement ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateSchedule(row.studentId, 'reinforcementSchedule', '')
+                              }
+                              title="Xóa lịch tăng cường"
+                              aria-label={`Xóa lịch tăng cường của ${row.fullName}`}
+                              className="opacity-0 group-hover/cell:opacity-100 focus:opacity-100 absolute right-1 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-opacity"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            defaultFollowUpText && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSchedule(
+                                    row.studentId,
+                                    'reinforcementSchedule',
+                                    defaultFollowUpText,
+                                  )
+                                }
+                                title={`Điền nhanh: ${defaultFollowUpText}`}
+                                aria-label={`Điền nhanh lịch tăng cường cho ${row.fullName}`}
+                                className="opacity-0 group-hover/cell:opacity-100 focus:opacity-100 absolute right-1 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-teal-700 hover:bg-teal-50 transition-opacity"
+                              >
+                                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )
+                          )}
+                        </div>
                       </td>
                       <td className="border-b border-slate-300 px-3 py-2 text-left">
                         {row.note}

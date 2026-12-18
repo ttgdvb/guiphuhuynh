@@ -28,6 +28,8 @@ interface ReportSidebarProps {
   onSessionChange: (session: ClassSession | null) => void;
   rule: ReinforcementRule;
   onRuleChange: (next: ReinforcementRule) => void;
+  followUpText: string;
+  onFollowUpTextChange: (next: string) => void;
   manualOverrideCount: number;
   onClearOverrides: () => void;
   onRetrySessions: () => void;
@@ -50,13 +52,15 @@ export function ReportSidebar({
   onSessionChange,
   rule,
   onRuleChange,
+  followUpText,
+  onFollowUpTextChange,
   manualOverrideCount,
   onClearOverrides,
   onRetrySessions,
 }: ReportSidebarProps) {
   const todayStr = getTodayVietnamDate();
   const yesterdayStr = getYesterdayVietnamDate();
-  const followUpText = computeFollowUpSchedule(selectedDate);
+  const defaultComputedFollowUp = computeFollowUpSchedule(selectedDate);
   const selectedKey = selectedSession ? getSessionKey(selectedSession) : '';
 
   const classTimeCounts = new Map<string, number>();
@@ -265,13 +269,13 @@ export function ReportSidebar({
         )}
       </div>
 
-      {/* Reinforcement rules */}
+      {/* Reinforcement & Makeup Schedule Rules */}
       <div className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Quy tắc tăng cường</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Lịch hẹn dự kiến: <span className="font-semibold text-slate-700">{followUpText}</span>
+            <h2 className="text-sm font-semibold text-slate-900">Lịch bù &amp; tăng cường</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Áp dụng mặc định cho các ô tự điền.
             </p>
           </div>
           <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
@@ -281,8 +285,33 @@ export function ReportSidebar({
               onChange={(e) => onRuleChange({ ...rule, enabled: e.target.checked })}
               className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
             />
-            <span className="text-xs font-medium text-slate-700">Tự điền</span>
+            <span className="text-xs font-medium text-slate-700">Tự điền TC</span>
           </label>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="default-followup" className="text-xs font-medium text-slate-700">
+              Lịch hẹn mặc định
+            </label>
+            {followUpText !== defaultComputedFollowUp && (
+              <button
+                type="button"
+                onClick={() => onFollowUpTextChange(defaultComputedFollowUp)}
+                className="text-[11px] font-medium text-teal-700 hover:text-teal-800 hover:underline"
+              >
+                Về mặc định
+              </button>
+            )}
+          </div>
+          <input
+            id="default-followup"
+            type="text"
+            value={followUpText}
+            onChange={(e) => onFollowUpTextChange(e.target.value)}
+            placeholder={defaultComputedFollowUp}
+            className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+          />
         </div>
 
         {rule.enabled && (
@@ -347,7 +376,8 @@ export function ReportSidebar({
         )}
 
         <p className="text-xs text-slate-500 leading-relaxed">
-          Mẹo: Nhấp trực tiếp vào ô <strong className="font-semibold text-slate-700">TĂNG CƯỜNG</strong> của từng học sinh có mặt trên bảng để bật/tắt thủ công.
+          Mẹo: Nhấp trực tiếp vào ô <strong className="font-semibold text-slate-700">HỌC BÙ</strong> hoặc{' '}
+          <strong className="font-semibold text-slate-700">TĂNG CƯỜNG</strong> trên bảng để sửa giờ/ngày hoặc xóa trước khi xuất ảnh hay Excel.
         </p>
 
         {manualOverrideCount > 0 && (

@@ -5,6 +5,7 @@ import type {
   ReportRow,
   StudentAttendance,
   StudentFilterMode,
+  StudentScheduleOverride,
 } from '../types/report';
 
 const VIETNAM_TZ = 'Asia/Ho_Chi_Minh';
@@ -159,10 +160,14 @@ export function buildReportRows(
   students: StudentAttendance[],
   sessionDate: string,
   rule: ReinforcementRule,
-  manualOverrides: Record<number, boolean>,
+  manualOverrides: Record<number, StudentScheduleOverride>,
   filterMode: StudentFilterMode = 'all',
+  customFollowUpText?: string,
 ): ReportRow[] {
-  const followUpText = computeFollowUpSchedule(sessionDate);
+  const followUpText =
+    customFollowUpText !== undefined
+      ? customFollowUpText
+      : computeFollowUpSchedule(sessionDate);
   const filteredStudents =
     filterMode === 'makeup_only'
       ? students.filter((student) => student.status === 5)
@@ -172,8 +177,18 @@ export function buildReportRows(
     const isExcused = student.status === 3;
     const isUnreachable = student.status === 4;
     const isAbsentPK = isExcused || isUnreachable;
+    const override = manualOverrides[student.studentId];
 
     if (isAbsentPK) {
+      const autoMakeupSchedule = followUpText;
+      const autoReinforcementSchedule = '';
+      const makeupSchedule =
+        override?.makeupSchedule !== undefined ? override.makeupSchedule : autoMakeupSchedule;
+      const reinforcementSchedule =
+        override?.reinforcementSchedule !== undefined
+          ? override.reinforcementSchedule
+          : autoReinforcementSchedule;
+
       return {
         stt: index + 1,
         studentId: student.studentId,
@@ -183,10 +198,14 @@ export function buildReportRows(
         rawScore: student.score,
         scoreDisplay: 'Nghỉ',
         remark: student.remark ?? '',
-        makeupSchedule: followUpText,
-        reinforcementSchedule: '',
+        makeupSchedule,
+        reinforcementSchedule,
+        autoMakeupSchedule,
+        autoReinforcementSchedule,
         autoReinforcement: false,
-        isManuallyOverridden: false,
+        isManuallyOverridden:
+          makeupSchedule !== autoMakeupSchedule ||
+          reinforcementSchedule !== autoReinforcementSchedule,
         note: '',
       };
     }
@@ -200,10 +219,14 @@ export function buildReportRows(
       ((rawScore !== null && rawScore < rule.scoreThreshold) ||
         (rule.includeNullScore && rawScore === null));
 
-    const hasOverride = Object.prototype.hasOwnProperty.call(manualOverrides, student.studentId);
-    const shouldReinforce = hasOverride
-      ? Boolean(manualOverrides[student.studentId])
-      : autoReinforcement;
+    const autoMakeupSchedule = '';
+    const autoReinforcementSchedule = autoReinforcement ? followUpText : '';
+    const makeupSchedule =
+      override?.makeupSchedule !== undefined ? override.makeupSchedule : autoMakeupSchedule;
+    const reinforcementSchedule =
+      override?.reinforcementSchedule !== undefined
+        ? override.reinforcementSchedule
+        : autoReinforcementSchedule;
 
     const statusCode: ReportRow['statusCode'] =
       student.status === 5 ? 'MAKEUP' : student.status === 1 ? 'PRESENT' : 'OTHER';
@@ -217,10 +240,14 @@ export function buildReportRows(
       rawScore,
       scoreDisplay,
       remark: student.remark ?? '',
-      makeupSchedule: '',
-      reinforcementSchedule: shouldReinforce ? followUpText : '',
+      makeupSchedule,
+      reinforcementSchedule,
+      autoMakeupSchedule,
+      autoReinforcementSchedule,
       autoReinforcement,
-      isManuallyOverridden: hasOverride && manualOverrides[student.studentId] !== autoReinforcement,
+      isManuallyOverridden:
+        makeupSchedule !== autoMakeupSchedule ||
+        reinforcementSchedule !== autoReinforcementSchedule,
       note: '',
     };
   });
