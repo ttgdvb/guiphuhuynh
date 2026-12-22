@@ -166,6 +166,7 @@ export function StaffCheckoutView({
   const [tableLoading, setTableLoading] = useState(false);
   const [tableError, setTableError] = useState<string | null>(null);
   const [exportingImages, setExportingImages] = useState(false);
+  const [imagePageSize, setImagePageSize] = useState<number>(20);
   const [generatedImages, setGeneratedImages] = useState<GeneratedCheckoutImage[] | null>(null);
   const [generatedImagesSessionLabel, setGeneratedImagesSessionLabel] = useState<string>('');
 
@@ -494,30 +495,46 @@ export function StaffCheckoutView({
     effectiveBranchId && workDate && !tableLoading && !exportingImages && accountRows.length > 0,
   );
 
-  const handleExportImages = async () => {
+  const handleExportImages = async (
+    pageSizeOverride?: number,
+    shouldAutoDownload = true,
+  ) => {
     if (!canExportImages) return;
+    const targetPageSize = pageSizeOverride ?? imagePageSize;
     setSaveError(null);
     setExportingImages(true);
     try {
-      const images = await exportStaffCheckoutsToImages({
-        branchName: activeBranch?.name ?? 'Co_so',
-        workDate,
-        sessionLabel: activeSessionOption.label,
-        rows: accountRows.map((staff, index) => ({
-          stt: index + 1,
-          fullName: staff.fullName,
-          checkoutTime: checkoutByUserId.get(staff.vbUserId)?.checkoutTime ?? '',
-        })),
-      });
+      const images = await exportStaffCheckoutsToImages(
+        {
+          branchName: activeBranch?.name ?? 'Co_so',
+          workDate,
+          sessionLabel: activeSessionOption.label,
+          rows: accountRows.map((staff, index) => ({
+            stt: index + 1,
+            fullName: staff.fullName,
+            checkoutTime: checkoutByUserId.get(staff.vbUserId)?.checkoutTime ?? '',
+          })),
+        },
+        targetPageSize,
+      );
       setGeneratedImagesSessionLabel(activeSessionOption.label);
       setGeneratedImages(images);
-      void downloadAllCheckoutImages(images);
+      if (shouldAutoDownload) {
+        void downloadAllCheckoutImages(images);
+      }
     } catch (err) {
       setSaveError(
         err instanceof Error ? err.message : 'Xuất file ảnh thất bại. Vui lòng thử lại.',
       );
     } finally {
       setExportingImages(false);
+    }
+  };
+
+  const handleCheckoutImagePageSizeChange = (nextSize: number) => {
+    setImagePageSize(nextSize);
+    if (generatedImages) {
+      void handleExportImages(nextSize, false);
     }
   };
 
@@ -735,17 +752,33 @@ export function StaffCheckoutView({
             <strong className="font-mono-tabular text-slate-900">{accountRows.length}</strong> nhân sự ·{' '}
             <strong className="font-mono-tabular text-teal-700">{checkoutByUserId.size}</strong> đã báo giờ về
           </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleExportImages()}
-              disabled={!canExportImages}
-              title={`Xuất buổi ${activeSessionOption.label} thành nhiều ảnh PNG (tối đa 10 nhân sự mỗi ảnh)`}
-              className="h-8 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-            >
-              <Images className="w-3.5 h-3.5" aria-hidden="true" />
-              {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
-            </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex items-center shrink-0">
+              <select
+                value={imagePageSize}
+                onChange={(e) => setImagePageSize(Number(e.target.value))}
+                disabled={exportingImages}
+                aria-label="Số nhân sự mỗi ảnh"
+                title="Số nhân sự tối đa trên mỗi ảnh"
+                className="h-8 rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-2 text-xs font-semibold text-slate-700 font-mono-tabular focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:z-10 disabled:opacity-60"
+              >
+                {[10, 20, 30].map((size) => (
+                  <option key={size} value={size}>
+                    {size}/ảnh
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleExportImages()}
+                disabled={!canExportImages}
+                title={`Xuất buổi ${activeSessionOption.label} thành nhiều ảnh PNG (tối đa ${imagePageSize} nhân sự mỗi ảnh)`}
+                className="h-8 inline-flex items-center gap-1.5 rounded-r-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <Images className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
+              </button>
+            </div>
             {onRequestExport && (
               <button
                 type="button"
@@ -875,6 +908,9 @@ export function StaffCheckoutView({
         <CheckoutImagesModal
           images={generatedImages}
           sessionLabel={generatedImagesSessionLabel}
+          pageSize={imagePageSize}
+          onPageSizeChange={handleCheckoutImagePageSizeChange}
+          regenerating={exportingImages}
           onClose={() => setGeneratedImages(null)}
         />
       )}

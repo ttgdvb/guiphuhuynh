@@ -6,12 +6,18 @@ import {
   type GeneratedCheckoutImage,
 } from '../lib/checkoutImageExport';
 
+const DEFAULT_PAGE_SIZE_OPTIONS = [10, 20, 30];
+
 interface CheckoutImagesModalProps {
   images: GeneratedCheckoutImage[];
   sessionLabel?: string;
   title?: string;
   itemUnitLabel?: string;
   wide?: boolean;
+  pageSize?: number;
+  pageSizeOptions?: number[];
+  onPageSizeChange?: (nextSize: number) => void;
+  regenerating?: boolean;
   onClose: () => void;
 }
 
@@ -21,6 +27,10 @@ export function CheckoutImagesModal({
   title,
   itemUnitLabel = 'nhân sự',
   wide = false,
+  pageSize = 10,
+  pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
+  onPageSizeChange,
+  regenerating = false,
   onClose,
 }: CheckoutImagesModalProps) {
   const [copiedPage, setCopiedPage] = useState<number | null>(null);
@@ -91,7 +101,7 @@ export function CheckoutImagesModal({
               >
                 {title ||
                   `Xuất ảnh báo giờ về${sessionLabel ? ` · Buổi ${sessionLabel}` : ''}`}{' '}
-                ({images.length} ảnh · tối đa 10 {itemUnitLabel}/ảnh)
+                ({images.length} ảnh · tối đa {pageSize} {itemUnitLabel}/ảnh)
               </h2>
               <p className="text-xs text-slate-500">
                 Nếu trình duyệt chặn tải nhiều file cùng lúc, bạn có thể bấm tải hoặc sao chép từng ảnh bên dưới.
@@ -99,19 +109,52 @@ export function CheckoutImagesModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onPageSizeChange && (
+              <div
+                role="group"
+                aria-label={`Số ${itemUnitLabel} mỗi ảnh`}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+              >
+                <span className="px-2 text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                  Số {itemUnitLabel}/ảnh:
+                </span>
+                {pageSizeOptions.map((size) => {
+                  const isActive = size === pageSize;
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      disabled={regenerating}
+                      onClick={() => {
+                        if (!isActive) onPageSizeChange(size);
+                      }}
+                      className={`h-7 min-w-[34px] px-2 rounded-md text-xs font-mono-tabular font-semibold transition-colors whitespace-nowrap disabled:opacity-60 ${
+                        isActive
+                          ? 'bg-white text-teal-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {size}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <button
               type="button"
               onClick={() => void handleDownloadAll()}
-              disabled={downloadingAll}
+              disabled={downloadingAll || regenerating}
               className="h-9 inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors disabled:opacity-60 whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              {downloadingAll
-                ? 'Đang tải...'
-                : images.length > 1
-                  ? `Tải tất cả (${images.length} ảnh)`
-                  : 'Tải ảnh'}
+              {regenerating
+                ? 'Đang tạo lại...'
+                : downloadingAll
+                  ? 'Đang tải...'
+                  : images.length > 1
+                    ? `Tải tất cả (${images.length} ảnh)`
+                    : 'Tải ảnh'}
             </button>
             <button
               type="button"

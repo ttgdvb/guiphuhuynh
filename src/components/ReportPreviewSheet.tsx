@@ -31,7 +31,11 @@ interface ReportPreviewSheetProps {
   onRetryAttendance: () => void;
   onRequestExportImages?: () => void;
   exportingImages?: boolean;
+  imagePageSize?: number;
+  onImagePageSizeChange?: (size: number) => void;
 }
+
+const IMAGE_PAGE_SIZE_OPTIONS = [10, 20, 30];
 
 export function ReportPreviewSheet({
   branch,
@@ -47,6 +51,8 @@ export function ReportPreviewSheet({
   onRetryAttendance,
   onRequestExportImages,
   exportingImages = false,
+  imagePageSize = 20,
+  onImagePageSizeChange,
 }: ReportPreviewSheetProps) {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -227,16 +233,36 @@ export function ReportPreviewSheet({
             </div>
 
             {onRequestExportImages && (
-              <button
-                type="button"
-                onClick={onRequestExportImages}
-                disabled={rows.length === 0 || exportingImages}
-                title="Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa 10 học sinh mỗi ảnh)"
-                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-              >
-                <Images className="w-3.5 h-3.5" aria-hidden="true" />
-                {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
-              </button>
+              <div className="inline-flex items-center shrink-0">
+                {onImagePageSizeChange && (
+                  <select
+                    value={imagePageSize}
+                    onChange={(e) => onImagePageSizeChange(Number(e.target.value))}
+                    disabled={exportingImages}
+                    aria-label="Số học sinh mỗi ảnh"
+                    title="Số học sinh tối đa trên mỗi ảnh"
+                    className="h-9 rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 font-mono-tabular focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:z-10 disabled:opacity-60"
+                  >
+                    {IMAGE_PAGE_SIZE_OPTIONS.map((size) => (
+                      <option key={size} value={size}>
+                        {size} HS/ảnh
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={onRequestExportImages}
+                  disabled={rows.length === 0 || exportingImages}
+                  title={`Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa ${imagePageSize} học sinh mỗi ảnh)`}
+                  className={`h-9 inline-flex items-center gap-1.5 border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0 ${
+                    onImagePageSizeChange ? 'rounded-r-lg' : 'rounded-lg'
+                  }`}
+                >
+                  <Images className="w-3.5 h-3.5" aria-hidden="true" />
+                  {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
+                </button>
+              </div>
             )}
           </div>
         </div>

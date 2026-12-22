@@ -77,6 +77,7 @@ export default function App() {
   );
   const [exporting, setExporting] = useState(false);
   const [exportingReportImages, setExportingReportImages] = useState(false);
+  const [reportImagePageSize, setReportImagePageSize] = useState<number>(20);
   const [generatedReportImages, setGeneratedReportImages] =
     useState<GeneratedCheckoutImage[] | null>(null);
   const [generatedReportImagesTitle, setGeneratedReportImagesTitle] = useState('');
@@ -362,30 +363,46 @@ export default function App() {
     }
   };
 
-  const handleExportReportImages = async () => {
+  const handleExportReportImages = async (
+    pageSizeOverride?: number,
+    shouldAutoDownload = true,
+  ) => {
     if (!attendance || !selectedSession || exportingReportImages || reportRows.length === 0) return;
+    const targetPageSize = pageSizeOverride ?? reportImagePageSize;
     setExportingReportImages(true);
     setExportError(null);
     setExportSuccessFile(null);
 
     try {
       const className = attendance.className || selectedSession.className;
-      const images = await exportReportToImages({
-        branchName: selectedBranch?.name ?? '',
-        className,
-        sessionDate: attendance.date || selectedSession.date || selectedDate,
-        startTime: selectedSession.startTime,
-        rows: reportRows,
-      });
+      const images = await exportReportToImages(
+        {
+          branchName: selectedBranch?.name ?? '',
+          className,
+          sessionDate: attendance.date || selectedSession.date || selectedDate,
+          startTime: selectedSession.startTime,
+          rows: reportRows,
+        },
+        targetPageSize,
+      );
       setGeneratedReportImagesTitle(`Xuất ảnh kết quả học · Lớp ${className}`);
       setGeneratedReportImages(images);
-      void downloadAllCheckoutImages(images);
+      if (shouldAutoDownload) {
+        void downloadAllCheckoutImages(images);
+      }
     } catch (err) {
       setExportError(
         err instanceof Error ? err.message : 'Xuất file ảnh thất bại. Vui lòng thử lại.',
       );
     } finally {
       setExportingReportImages(false);
+    }
+  };
+
+  const handleReportImagePageSizeChange = (nextSize: number) => {
+    setReportImagePageSize(nextSize);
+    if (generatedReportImages) {
+      void handleExportReportImages(nextSize, false);
     }
   };
 
@@ -535,11 +552,11 @@ export default function App() {
                     type="button"
                     onClick={() => void handleExportReportImages()}
                     disabled={!canExportDailyImages}
-                    title="Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa 10 học sinh mỗi ảnh)"
+                    title={`Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa ${reportImagePageSize} học sinh mỗi ảnh)`}
                     className="hidden sm:inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                   >
                     <Images className="w-4 h-4" aria-hidden="true" />
-                    {exportingReportImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
+                    {exportingReportImages ? 'Đang tạo ảnh...' : `Xuất ảnh (${reportImagePageSize})`}
                   </button>
                   <button
                     type="button"
@@ -678,6 +695,8 @@ export default function App() {
                 }}
                 onRequestExportImages={() => void handleExportReportImages()}
                 exportingImages={exportingReportImages}
+                imagePageSize={reportImagePageSize}
+                onImagePageSizeChange={setReportImagePageSize}
               />
             </div>
           )}
@@ -702,6 +721,9 @@ export default function App() {
             title={generatedReportImagesTitle}
             itemUnitLabel="học sinh"
             wide
+            pageSize={reportImagePageSize}
+            onPageSizeChange={handleReportImagePageSizeChange}
+            regenerating={exportingReportImages}
             onClose={() => setGeneratedReportImages(null)}
           />
         )}
