@@ -1,6 +1,7 @@
 import type {
   ClassGroup,
   ClassSession,
+  DailyReportFilterState,
   ReinforcementRule,
   ReportRow,
   StudentAttendance,
@@ -251,6 +252,154 @@ export function buildReportRows(
       note: '',
     };
   });
+}
+
+export interface ReportFilterCounts {
+  all: number;
+  makeup_only: number;
+  present_only: number;
+  absent_only: number;
+  has_makeup_schedule: number;
+  has_reinforcement: number;
+  needs_followup: number;
+}
+
+export function getReportFilterCounts(allRows: ReportRow[]): ReportFilterCounts {
+  const counts: ReportFilterCounts = {
+    all: allRows.length,
+    makeup_only: 0,
+    present_only: 0,
+    absent_only: 0,
+    has_makeup_schedule: 0,
+    has_reinforcement: 0,
+    needs_followup: 0,
+  };
+
+  for (const row of allRows) {
+    if (row.statusCode === 'MAKEUP') counts.makeup_only += 1;
+    if (row.statusCode === 'PRESENT') counts.present_only += 1;
+    if (row.statusCode === 'P' || row.statusCode === 'K') counts.absent_only += 1;
+    const hasMakeup = Boolean(row.makeupSchedule.trim());
+    const hasReinf = Boolean(row.reinforcementSchedule.trim());
+    if (hasMakeup) counts.has_makeup_schedule += 1;
+    if (hasReinf) counts.has_reinforcement += 1;
+    if (hasMakeup || hasReinf) counts.needs_followup += 1;
+  }
+
+  return counts;
+}
+
+function getLastNameSortKey(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/);
+  if (parts.length <= 1) return fullName.trim();
+  const givenName = parts[parts.length - 1];
+  return `${givenName} ${fullName.trim()}`;
+}
+
+export function filterAndSortReportRows(
+  allRows: ReportRow[],
+  filter: DailyReportFilterState,
+  scoreThreshold: number,
+): ReportRow[] {
+  const normalizedQuery = filter.searchQuery.trim().toLowerCase();
+  const parsedMin =
+    filter.minScore.trim() !== '' && Number.isFinite(Number(filter.minScore))
+      ? Number(filter.minScore)
+      : null;
+  const parsedMax =
+    filter.maxScore.trim() !== '' && Number.isFinite(Number(filter.maxScore))
+      ? Number(filter.maxScore)
+      : null;
+
+  const filtered = allRows.filter((row) => {
+    const isAbsent = row.statusCode === 'P' || row.statusCode === 'K';
+    const hasMakeup = Boolean(row.makeupSchedule.trim());
+    const hasReinf = Boolean(row.reinforcementSchedule.trim());
+
+    switch (filter.groupFilter) {
+      case 'makeup_only':
+        if (row.statusCode !== 'MAKEUP') return false;
+        break;
+      case 'present_only':
+        if (row.statusCode !== 'PRESENT') return false;
+        break;
+      case 'absent_only':
+        if (!isAbsent) return false;
+        break;
+      case 'has_makeup_schedule':
+        if (!hasMakeup) return false;
+        break;
+      case 'has_reinforcement':
+        if (!hasReinf) return false;
+        break;
+      case 'needs_followup':
+        if (!hasMakeup && !hasReinf) return false;
+        break;
+      case 'all':
+      default:
+        break;
+    }
+
+    switch (filter.scoreFilter) {
+      case 'below_threshold':
+        if (isAbsent || row.rawScore === null || row.rawScore >= scoreThreshold) return false;
+        break;
+      case 'at_or_above_threshold':
+        if (isAbsent || row.rawScore === null || row.rawScore < scoreThreshold) return false;
+        break;
+      case 'has_score':
+        if (isAbsent || row.rawScore === null) return false;
+        break;
+      case 'no_score':
+        if (isAbsent || row.rawScore !== null) return false;
+        break;
+      case 'custom_range':
+        if (isAbsent || row.rawScore === null) return false;
+        if (parsedMin !== null && row.rawScore < parsedMin) return false;
+        if (parsedMax !== null && row.rawScore > parsedMax) return false;
+        break;
+      case 'all':
+      default:
+        break;
+    }
+
+    if (normalizedQuery) {
+      const hay = `${row.fullName} ${row.remark} ${row.note}`.toLowerCase();
+      if (!hay.includes(normalizedQuery)) return false;
+    }
+
+    return true;
+  });
+
+  const sorted = [...filtered];
+  if (filter.sortMode === 'score_desc') {
+    sorted.sort((a, b) => {
+      const aAbsent = a.statusCode === 'P' || a.statusCode === 'K';
+      const bAbsent = b.statusCode === 'P' || b.statusCode === 'K';
+      const aVal = aAbsent || a.rawScore === null ? -Infinity : a.rawScore;
+      const bVal = bAbsent || b.rawScore === null ? -Infinity : b.rawScore;
+      if (bVal !== aVal) return bVal - aVal;
+      return a.stt - b.stt;
+    });
+  } else if (filter.sortMode === 'score_asc') {
+    sorted.sort((a, b) => {
+      const aAbsent = a.statusCode === 'P' || a.statusCode === 'K';
+      const bAbsent = b.statusCode === 'P' || b.statusCode === 'K';
+      const aVal = aAbsent || a.rawScore === null ? Infinity : a.rawScore;
+      const bVal = bAbsent || b.rawScore === null ? Infinity : b.rawScore;
+      if (aVal !== bVal) return aVal - bVal;
+      return a.stt - b.stt;
+    });
+  } else if (filter.sortMode === 'name_asc') {
+    sorted.sort((a, b) =>
+      getLastNameSortKey(a.fullName).localeCompare(getLastNameSortKey(b.fullName), 'vi'),
+    );
+  }
+
+  return sorted.map((row, idx) => ({
+    ...row,
+    stt: idx + 1,
+  }));
 }
 
 function sanitizeFileSegment(raw: string): string {

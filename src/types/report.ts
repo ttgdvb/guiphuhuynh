@@ -62,7 +62,33 @@ export interface AttendanceResponse {
   students: StudentAttendance[];
 }
 
-export type StudentFilterMode = 'makeup_only' | 'all';
+export type StudentFilterMode =
+  | 'all'
+  | 'makeup_only'
+  | 'present_only'
+  | 'absent_only'
+  | 'has_makeup_schedule'
+  | 'has_reinforcement'
+  | 'needs_followup';
+
+export type ScoreFilterMode =
+  | 'all'
+  | 'below_threshold'
+  | 'at_or_above_threshold'
+  | 'has_score'
+  | 'no_score'
+  | 'custom_range';
+
+export type ReportSortMode = 'default' | 'score_desc' | 'score_asc' | 'name_asc';
+
+export interface DailyReportFilterState {
+  groupFilter: StudentFilterMode;
+  scoreFilter: ScoreFilterMode;
+  minScore: string;
+  maxScore: string;
+  searchQuery: string;
+  sortMode: ReportSortMode;
+}
 
 export interface ReinforcementRule {
   enabled: boolean;

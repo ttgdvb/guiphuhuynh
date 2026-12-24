@@ -1,15 +1,28 @@
-import { useState } from 'react';
-import { AlertTriangle, FileSpreadsheet, Images, Plus, Search, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  FileSpreadsheet,
+  Filter,
+  Images,
+  Plus,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
 import {
   buildExportFilename,
   formatDisplayDate,
   formatTimeRange,
+  type ReportFilterCounts,
 } from '../lib/reportLogic';
 import type {
   AttendanceResponse,
   Branch,
   ClassSession,
+  DailyReportFilterState,
   ReportRow,
+  ReportSortMode,
+  ScoreFilterMode,
   StudentFilterMode,
 } from '../types/report';
 
@@ -20,9 +33,16 @@ interface ReportPreviewSheetProps {
   attendanceLoading: boolean;
   attendanceError: string | null;
   rows: ReportRow[];
+  exportCount: number;
   defaultFollowUpText: string;
-  studentFilter: StudentFilterMode;
-  onStudentFilterChange: (mode: StudentFilterMode) => void;
+  scoreThreshold: number;
+  filter: DailyReportFilterState;
+  filterCounts: ReportFilterCounts;
+  onFilterChange: (next: DailyReportFilterState) => void;
+  onResetFilters: () => void;
+  excludedStudentIds: Set<number>;
+  onToggleExcludeStudent: (studentId: number) => void;
+  onToggleSelectAllVisible: (selectAll: boolean) => void;
   onUpdateSchedule: (
     studentId: number,
     field: 'makeupSchedule' | 'reinforcementSchedule',
@@ -44,9 +64,16 @@ export function ReportPreviewSheet({
   attendanceLoading,
   attendanceError,
   rows,
+  exportCount,
   defaultFollowUpText,
-  studentFilter,
-  onStudentFilterChange,
+  scoreThreshold,
+  filter,
+  filterCounts,
+  onFilterChange,
+  onResetFilters,
+  excludedStudentIds,
+  onToggleExcludeStudent,
+  onToggleSelectAllVisible,
   onUpdateSchedule,
   onRetryAttendance,
   onRequestExportImages,
@@ -54,8 +81,6 @@ export function ReportPreviewSheet({
   imagePageSize = 20,
   onImagePageSizeChange,
 }: ReportPreviewSheetProps) {
-  const [searchQuery, setSearchQuery] = useState('');
-
   if (!session) {
     return (
       <div className="flex-1 bg-white border border-slate-200 rounded-xl p-10 flex flex-col items-center justify-center text-center min-h-[480px]">
@@ -111,14 +136,11 @@ export function ReportPreviewSheet({
     return null;
   }
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
   const isUnmarked = !attendance.markedAt && !session.markedAt;
   const totalSessionStudents = attendance.students.length;
-  const totalSessionMakeup = attendance.students.filter((s) => s.status === 5).length;
-  const totalCount = rows.length;
   const absentCount = rows.filter((r) => r.statusCode === 'P' || r.statusCode === 'K').length;
   const makeupStudentCount = rows.filter((r) => r.statusCode === 'MAKEUP').length;
-  const reinforcementCount = rows.filter((r) => Boolean(r.reinforcementSchedule)).length;
+  const reinforcementCount = rows.filter((r) => Boolean(r.reinforcementSchedule.trim())).length;
   const presentCount = rows.filter((r) => r.status === 1).length;
   const exportFilename = buildExportFilename(
     branch?.name ?? '',
@@ -127,11 +149,32 @@ export function ReportPreviewSheet({
     session.startTime,
   );
 
+  const visibleSelectedCount = rows.filter((r) => !excludedStudentIds.has(r.studentId)).length;
+  const allVisibleSelected = rows.length > 0 && visibleSelectedCount === rows.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && visibleSelectedCount < rows.length;
+
+  const hasActiveFilter =
+    filter.groupFilter !== 'all' ||
+    filter.scoreFilter !== 'all' ||
+    filter.searchQuery.trim() !== '' ||
+    filter.sortMode !== 'default' ||
+    excludedStudentIds.size > 0;
+
+  // Map studentId -> sequential export STT for checked rows
+  const exportSttMap = new Map<number, number>();
+  let runningStt = 0;
+  for (const row of rows) {
+    if (!excludedStudentIds.has(row.studentId)) {
+      runningStt += 1;
+      exportSttMap.set(row.studentId, runningStt);
+    }
+  }
+
   return (
     <div className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
-      {/* Contextual session metadata bar (unboxed clean text with typographic separators) */}
+      {/* Contextual session metadata & export header */}
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-600">
               <span className="font-semibold text-slate-900">{branch?.name || 'Cơ sở'}</span>
@@ -156,7 +199,13 @@ export function ReportPreviewSheet({
             </div>
 
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
-              <span>Hiển thị: {totalCount}/{totalSessionStudents} HS</span>
+              <span
+                className={
+                  exportCount < totalSessionStudents ? 'font-semibold text-teal-700' : ''
+                }
+              >
+                Sẽ xuất: {exportCount}/{totalSessionStudents} HS
+              </span>
               <span aria-hidden="true">·</span>
               <span>Có mặt: {presentCount}</span>
               {makeupStudentCount > 0 && (
@@ -176,95 +225,188 @@ export function ReportPreviewSheet({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            {/* Student Filter right above preview table */}
-            <div
-              role="group"
-              aria-label="Bộ lọc học sinh"
-              className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg"
-            >
-              <button
-                type="button"
-                onClick={() => onStudentFilterChange('makeup_only')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  studentFilter === 'makeup_only'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Chỉ học sinh học bù ({totalSessionMakeup})
-              </button>
-              <button
-                type="button"
-                onClick={() => onStudentFilterChange('all')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  studentFilter === 'all'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Tất cả học sinh ({totalSessionStudents})
-              </button>
-            </div>
-
-            <div className="relative w-full sm:w-56 shrink-0">
-              <Search
-                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm nhanh tên học sinh..."
-                aria-label="Tìm nhanh tên học sinh"
-                className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Xóa tìm kiếm"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
+          {onRequestExportImages && (
+            <div className="inline-flex items-center shrink-0">
+              {onImagePageSizeChange && (
+                <select
+                  value={imagePageSize}
+                  onChange={(e) => onImagePageSizeChange(Number(e.target.value))}
+                  disabled={exportingImages}
+                  aria-label="Số học sinh mỗi ảnh"
+                  title="Số học sinh tối đa trên mỗi ảnh"
+                  className="h-9 rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 font-mono-tabular focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:z-10 disabled:opacity-60"
                 >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                  {IMAGE_PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size} HS/ảnh
+                    </option>
+                  ))}
+                </select>
               )}
+              <button
+                type="button"
+                onClick={onRequestExportImages}
+                disabled={exportCount === 0 || exportingImages}
+                title={`Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa ${imagePageSize} học sinh mỗi ảnh)`}
+                className={`h-9 inline-flex items-center gap-1.5 border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0 ${
+                  onImagePageSizeChange ? 'rounded-r-lg' : 'rounded-lg'
+                }`}
+              >
+                <Images className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
+              </button>
             </div>
+          )}
+        </div>
 
-            {onRequestExportImages && (
-              <div className="inline-flex items-center shrink-0">
-                {onImagePageSizeChange && (
-                  <select
-                    value={imagePageSize}
-                    onChange={(e) => onImagePageSizeChange(Number(e.target.value))}
-                    disabled={exportingImages}
-                    aria-label="Số học sinh mỗi ảnh"
-                    title="Số học sinh tối đa trên mỗi ảnh"
-                    className="h-9 rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 font-mono-tabular focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:z-10 disabled:opacity-60"
-                  >
-                    {IMAGE_PAGE_SIZE_OPTIONS.map((size) => (
-                      <option key={size} value={size}>
-                        {size} HS/ảnh
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={onRequestExportImages}
-                  disabled={rows.length === 0 || exportingImages}
-                  title={`Xuất bảng kết quả học thành nhiều ảnh PNG (tối đa ${imagePageSize} học sinh mỗi ảnh)`}
-                  className={`h-9 inline-flex items-center gap-1.5 border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed whitespace-nowrap shrink-0 ${
-                    onImagePageSizeChange ? 'rounded-r-lg' : 'rounded-lg'
-                  }`}
-                >
-                  <Images className="w-3.5 h-3.5" aria-hidden="true" />
-                  {exportingImages ? 'Đang tạo ảnh...' : 'Xuất ảnh'}
-                </button>
-              </div>
+        {/* Rich Export Filter Bar */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 shrink-0">
+            <Filter className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+            <span>Bộ lọc xuất:</span>
+          </div>
+
+          {/* Group / Status Filter */}
+          <select
+            value={filter.groupFilter}
+            onChange={(e) =>
+              onFilterChange({
+                ...filter,
+                groupFilter: e.target.value as StudentFilterMode,
+              })
+            }
+            aria-label="Lọc theo nhóm học sinh"
+            className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+          >
+            <option value="all">Tất cả học sinh ({filterCounts.all})</option>
+            <option value="present_only">Chỉ học sinh có mặt ({filterCounts.present_only})</option>
+            <option value="makeup_only">Chỉ học sinh học bù ({filterCounts.makeup_only})</option>
+            <option value="absent_only">Chỉ học sinh nghỉ P/K ({filterCounts.absent_only})</option>
+            <option value="has_makeup_schedule">
+              Có lịch học bù ({filterCounts.has_makeup_schedule})
+            </option>
+            <option value="has_reinforcement">
+              Có lịch tăng cường ({filterCounts.has_reinforcement})
+            </option>
+            <option value="needs_followup">
+              Có lịch bù hoặc tăng cường ({filterCounts.needs_followup})
+            </option>
+          </select>
+
+          {/* Score Filter */}
+          <select
+            value={filter.scoreFilter}
+            onChange={(e) =>
+              onFilterChange({
+                ...filter,
+                scoreFilter: e.target.value as ScoreFilterMode,
+              })
+            }
+            aria-label="Lọc theo điểm kiểm tra"
+            className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+          >
+            <option value="all">Mọi mức điểm</option>
+            <option value="below_threshold">Điểm KT &lt; {scoreThreshold}</option>
+            <option value="at_or_above_threshold">Điểm KT ≥ {scoreThreshold}</option>
+            <option value="has_score">Đã nhập điểm KT</option>
+            <option value="no_score">Chưa nhập điểm KT</option>
+            <option value="custom_range">Khoảng điểm tùy chọn...</option>
+          </select>
+
+          {filter.scoreFilter === 'custom_range' && (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={0.25}
+                value={filter.minScore}
+                onChange={(e) =>
+                  onFilterChange({ ...filter, minScore: e.target.value })
+                }
+                placeholder="Từ"
+                aria-label="Điểm tối thiểu"
+                className="w-16 h-9 px-2 rounded-lg border border-slate-300 bg-white text-xs text-center font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              <span aria-hidden="true">–</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={0.25}
+                value={filter.maxScore}
+                onChange={(e) =>
+                  onFilterChange({ ...filter, maxScore: e.target.value })
+                }
+                placeholder="Đến"
+                aria-label="Điểm tối đa"
+                className="w-16 h-9 px-2 rounded-lg border border-slate-300 bg-white text-xs text-center font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+            </div>
+          )}
+
+          {/* Sort Mode */}
+          <div className="relative inline-flex items-center">
+            <ArrowUpDown
+              className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none"
+              aria-hidden="true"
+            />
+            <select
+              value={filter.sortMode}
+              onChange={(e) =>
+                onFilterChange({
+                  ...filter,
+                  sortMode: e.target.value as ReportSortMode,
+                })
+              }
+              aria-label="Sắp xếp danh sách xuất"
+              className="h-9 pl-8 pr-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+            >
+              <option value="default">Thứ tự gốc</option>
+              <option value="score_desc">Điểm cao → thấp</option>
+              <option value="score_asc">Điểm thấp → cao</option>
+              <option value="name_asc">Tên A → Z</option>
+            </select>
+          </div>
+
+          {/* Search Filter (filters exported list too) */}
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search
+              className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={filter.searchQuery}
+              onChange={(e) =>
+                onFilterChange({ ...filter, searchQuery: e.target.value })
+              }
+              placeholder="Lọc theo tên hoặc nhận xét..."
+              aria-label="Lọc theo tên học sinh hoặc nhận xét"
+              className="w-full h-9 pl-8 pr-7 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+            />
+            {filter.searchQuery && (
+              <button
+                type="button"
+                onClick={() => onFilterChange({ ...filter, searchQuery: '' })}
+                aria-label="Xóa từ khóa lọc"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             )}
           </div>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Đặt lại lọc
+            </button>
+          )}
         </div>
 
         {isUnmarked && (
@@ -283,10 +425,22 @@ export function ReportPreviewSheet({
       {/* Spreadsheet Preview Table */}
       <div className="overflow-x-auto p-5 bg-slate-50/40 flex-1">
         {rows.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-lg py-16 px-6 text-center text-sm text-slate-600">
-            {studentFilter === 'makeup_only'
-              ? 'Ca này không có học sinh học bù'
-              : 'Ca học này chưa có học sinh nào trong danh sách điểm danh.'}
+          <div className="bg-white border border-slate-200 rounded-lg py-16 px-6 text-center space-y-3">
+            <p className="text-sm text-slate-600">
+              {totalSessionStudents === 0
+                ? 'Ca học này chưa có học sinh nào trong danh sách điểm danh.'
+                : 'Không có học sinh nào khớp với bộ lọc hiện tại.'}
+            </p>
+            {hasActiveFilter && totalSessionStudents > 0 && (
+              <button
+                type="button"
+                onClick={onResetFilters}
+                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                Hiện tất cả {totalSessionStudents} học sinh
+              </button>
+            )}
           </div>
         ) : (
           <div className="inline-block min-w-full align-middle bg-white border border-slate-400">
@@ -294,6 +448,22 @@ export function ReportPreviewSheet({
               <thead>
                 {/* Merged Title Rows matching Excel template */}
                 <tr>
+                  <th
+                    className="bg-slate-100 border-r border-b border-slate-400 w-10 px-2 text-center align-middle"
+                    rowSpan={2}
+                    title="Chọn/bỏ chọn học sinh khi xuất ảnh và Excel"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleSelected;
+                      }}
+                      onChange={(e) => onToggleSelectAllVisible(e.target.checked)}
+                      aria-label="Chọn hoặc bỏ chọn tất cả học sinh đang hiển thị để xuất"
+                      className="h-4 w-4 rounded border-slate-400 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                    />
+                  </th>
                   <th
                     colSpan={7}
                     className="bg-[#FEF08A] text-[#DC2626] font-bold text-center py-2.5 px-4 border-b border-slate-400 leading-snug"
@@ -335,29 +505,34 @@ export function ReportPreviewSheet({
 
               <tbody>
                 {rows.map((row) => {
+                  const isSelected = !excludedStudentIds.has(row.studentId);
+                  const exportStt = exportSttMap.get(row.studentId);
                   const hasMakeup = Boolean(row.makeupSchedule.trim());
                   const hasReinforcement = Boolean(row.reinforcementSchedule.trim());
                   const isMakeupEdited = row.makeupSchedule !== row.autoMakeupSchedule;
                   const isReinforcementEdited =
                     row.reinforcementSchedule !== row.autoReinforcementSchedule;
-                  const isMatched =
-                    normalizedQuery.length > 0 &&
-                    row.fullName.toLowerCase().includes(normalizedQuery);
-                  const isDimmed = normalizedQuery.length > 0 && !isMatched;
 
                   return (
                     <tr
                       key={row.studentId}
                       className={`transition-colors ${
-                        isMatched
-                          ? 'bg-teal-50/80'
-                          : isDimmed
-                            ? 'opacity-45 hover:opacity-90'
-                            : 'hover:bg-slate-50/90'
+                        !isSelected
+                          ? 'opacity-45 bg-slate-50/80'
+                          : 'hover:bg-slate-50/90'
                       }`}
                     >
+                      <td className="border-r border-b border-slate-300 px-2 py-2 text-center bg-slate-50/50">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => onToggleExcludeStudent(row.studentId)}
+                          aria-label={`${isSelected ? 'Bỏ chọn' : 'Chọn'} ${row.fullName} khi xuất`}
+                          className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 cursor-pointer"
+                        />
+                      </td>
                       <td className="border-r border-b border-slate-300 px-3 py-2 text-center tabular-nums">
-                        {row.stt}
+                        {exportStt ?? '–'}
                       </td>
                       <td className="border-r border-b border-slate-300 px-3 py-2 text-left font-bold">
                         {row.fullName}

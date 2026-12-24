@@ -28,8 +28,10 @@ import { exportReportToImages } from './lib/reportImageExport';
 import {
   buildReportRows,
   computeFollowUpSchedule,
+  filterAndSortReportRows,
   filterValidSessions,
   getDefaultStudentFilter,
+  getReportFilterCounts,
   getTodayVietnamDate,
   sortSessionsForSelect,
 } from './lib/reportLogic';
@@ -38,11 +40,23 @@ import type {
   AuthUser,
   Branch,
   ClassSession,
+  DailyReportFilterState,
   MainTab,
   ReinforcementRule,
   StudentFilterMode,
   StudentScheduleOverride,
 } from './types/report';
+
+function createDefaultFilter(groupFilter: StudentFilterMode = 'all'): DailyReportFilterState {
+  return {
+    groupFilter,
+    scoreFilter: 'all',
+    minScore: '',
+    maxScore: '',
+    searchQuery: '',
+    sortMode: 'default',
+  };
+}
 
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
@@ -70,7 +84,10 @@ export default function App() {
     scoreThreshold: 5,
     includeNullScore: false,
   });
-  const [studentFilter, setStudentFilter] = useState<StudentFilterMode>('all');
+  const [reportFilter, setReportFilter] = useState<DailyReportFilterState>(() =>
+    createDefaultFilter('all'),
+  );
+  const [excludedStudentIds, setExcludedStudentIds] = useState<Set<number>>(() => new Set());
   const [customFollowUpText, setCustomFollowUpText] = useState<string | null>(null);
   const [manualOverrides, setManualOverrides] = useState<Record<number, StudentScheduleOverride>>(
     {},
@@ -96,7 +113,8 @@ export default function App() {
     setAttendance(null);
     setAttendanceLoading(false);
     setAttendanceError(null);
-    setStudentFilter('all');
+    setReportFilter(createDefaultFilter('all'));
+    setExcludedStudentIds(new Set());
     setManualOverrides({});
     setExportSuccessFile(null);
     setExportError(null);
@@ -231,7 +249,8 @@ export default function App() {
         if (valid.length === 1) {
           const onlySession = valid[0];
           setSelectedSession(onlySession);
-          setStudentFilter(getDefaultStudentFilter(onlySession));
+          setReportFilter(createDefaultFilter(getDefaultStudentFilter(onlySession)));
+          setExcludedStudentIds(new Set());
           void loadAttendanceForSession(branchId, onlySession);
         }
       } catch (err) {
@@ -272,7 +291,8 @@ export default function App() {
 
   const handleSessionChange = (session: ClassSession | null) => {
     setSelectedSession(session);
-    setStudentFilter(getDefaultStudentFilter(session));
+    setReportFilter(createDefaultFilter(getDefaultStudentFilter(session)));
+    setExcludedStudentIds(new Set());
     if (!session) {
       attendanceReqSeq.current += 1;
       setAttendance(null);
@@ -301,28 +321,71 @@ export default function App() {
     [customFollowUpText, effectiveSessionDate],
   );
 
-  const reportRows = useMemo(() => {
+  const allReportRows = useMemo(() => {
     if (!attendance?.students) return [];
     return buildReportRows(
       attendance.students,
       effectiveSessionDate,
       rule,
       manualOverrides,
-      studentFilter,
+      'all',
       effectiveFollowUpText,
     );
-  }, [
-    attendance,
-    effectiveSessionDate,
-    rule,
-    manualOverrides,
-    studentFilter,
-    effectiveFollowUpText,
-  ]);
+  }, [attendance, effectiveSessionDate, rule, manualOverrides, effectiveFollowUpText]);
+
+  const reportFilterCounts = useMemo(
+    () => getReportFilterCounts(allReportRows),
+    [allReportRows],
+  );
+
+  const filteredReportRows = useMemo(
+    () => filterAndSortReportRows(allReportRows, reportFilter, rule.scoreThreshold),
+    [allReportRows, reportFilter, rule.scoreThreshold],
+  );
+
+  const exportReportRows = useMemo(() => {
+    return filteredReportRows
+      .filter((row) => !excludedStudentIds.has(row.studentId))
+      .map((row, idx) => ({ ...row, stt: idx + 1 }));
+  }, [filteredReportRows, excludedStudentIds]);
 
   const manualOverrideCount = useMemo(() => {
-    return reportRows.filter((row) => row.isManuallyOverridden).length;
-  }, [reportRows]);
+    return allReportRows.filter((row) => row.isManuallyOverridden).length;
+  }, [allReportRows]);
+
+  const handleToggleExcludeStudent = (studentId: number) => {
+    setExcludedStudentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) {
+        next.delete(studentId);
+      } else {
+        next.add(studentId);
+      }
+      return next;
+    });
+    setExportSuccessFile(null);
+  };
+
+  const handleToggleSelectAllVisible = (selectAll: boolean) => {
+    setExcludedStudentIds((prev) => {
+      const next = new Set(prev);
+      for (const row of filteredReportRows) {
+        if (selectAll) {
+          next.delete(row.studentId);
+        } else {
+          next.add(row.studentId);
+        }
+      }
+      return next;
+    });
+    setExportSuccessFile(null);
+  };
+
+  const handleResetReportFilters = () => {
+    setReportFilter(createDefaultFilter('all'));
+    setExcludedStudentIds(new Set());
+    setExportSuccessFile(null);
+  };
 
   const handleUpdateSchedule = (
     studentId: number,
@@ -340,7 +403,7 @@ export default function App() {
   };
 
   const handleExportExcel = async () => {
-    if (!attendance || !selectedSession || exporting || reportRows.length === 0) return;
+    if (!attendance || !selectedSession || exporting || exportReportRows.length === 0) return;
     setExporting(true);
     setExportError(null);
     setExportSuccessFile(null);
@@ -351,7 +414,7 @@ export default function App() {
         className: attendance.className || selectedSession.className,
         sessionDate: attendance.date || selectedSession.date || selectedDate,
         startTime: selectedSession.startTime,
-        rows: reportRows,
+        rows: exportReportRows,
       });
       setExportSuccessFile(filename);
     } catch (err) {
@@ -367,7 +430,9 @@ export default function App() {
     pageSizeOverride?: number,
     shouldAutoDownload = true,
   ) => {
-    if (!attendance || !selectedSession || exportingReportImages || reportRows.length === 0) return;
+    if (!attendance || !selectedSession || exportingReportImages || exportReportRows.length === 0) {
+      return;
+    }
     const targetPageSize = pageSizeOverride ?? reportImagePageSize;
     setExportingReportImages(true);
     setExportError(null);
@@ -381,7 +446,7 @@ export default function App() {
           className,
           sessionDate: attendance.date || selectedSession.date || selectedDate,
           startTime: selectedSession.startTime,
-          rows: reportRows,
+          rows: exportReportRows,
         },
         targetPageSize,
       );
@@ -465,7 +530,7 @@ export default function App() {
       selectedSession &&
       !attendanceLoading &&
       !exporting &&
-      reportRows.length > 0,
+      exportReportRows.length > 0,
   );
 
   const canExportDailyImages = Boolean(
@@ -473,7 +538,7 @@ export default function App() {
       selectedSession &&
       !attendanceLoading &&
       !exportingReportImages &&
-      reportRows.length > 0,
+      exportReportRows.length > 0,
   );
 
   const canExportCheckouts = Boolean(
@@ -680,13 +745,20 @@ export default function App() {
                 attendance={attendance}
                 attendanceLoading={attendanceLoading}
                 attendanceError={attendanceError}
-                rows={reportRows}
+                rows={filteredReportRows}
+                exportCount={exportReportRows.length}
                 defaultFollowUpText={effectiveFollowUpText}
-                studentFilter={studentFilter}
-                onStudentFilterChange={(mode) => {
-                  setStudentFilter(mode);
+                scoreThreshold={rule.scoreThreshold}
+                filter={reportFilter}
+                filterCounts={reportFilterCounts}
+                onFilterChange={(next) => {
+                  setReportFilter(next);
                   setExportSuccessFile(null);
                 }}
+                onResetFilters={handleResetReportFilters}
+                excludedStudentIds={excludedStudentIds}
+                onToggleExcludeStudent={handleToggleExcludeStudent}
+                onToggleSelectAllVisible={handleToggleSelectAllVisible}
                 onUpdateSchedule={handleUpdateSchedule}
                 onRetryAttendance={() => {
                   if (selectedBranchId && selectedSession) {
