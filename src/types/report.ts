@@ -64,8 +64,11 @@ export interface AttendanceResponse {
 
 export type StudentFilterMode =
   | 'all'
+  | 'present_and_makeup'
+  | 'present_makeup_and_unmade_absent'
   | 'makeup_only'
   | 'present_only'
+  | 'absent_not_made_up'
   | 'absent_only'
   | 'has_makeup_schedule'
   | 'has_reinforcement'
@@ -107,6 +110,7 @@ export interface ReportRow {
   fullName: string;
   status: number | null;
   statusCode: 'P' | 'K' | 'MAKEUP' | 'PRESENT' | 'OTHER';
+  madeUpSameDay: boolean;
   rawScore: number | null;
   scoreDisplay: string;
   remark: string;

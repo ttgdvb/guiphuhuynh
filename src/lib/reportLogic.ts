@@ -1,4 +1,5 @@
 import type {
+  AttendanceResponse,
   ClassGroup,
   ClassSession,
   DailyReportFilterState,
@@ -157,6 +158,141 @@ export function getDefaultStudentFilter(session: ClassSession | null): StudentFi
   return session && (session.makeupCount ?? 0) > 0 ? 'makeup_only' : 'all';
 }
 
+export interface SessionAttendancePair {
+  session: ClassSession;
+  attendance: AttendanceResponse;
+}
+
+/**
+ * Merges attendance records from all sessions of the same class on the same date
+ * (main shift + extra/makeup shifts).
+ * - Main shift attendees (`status === 1`) remain `PRESENT`.
+ * - Students who attended a makeup/extra shift (`status === 5`, or `status === 1` in an extra/catchup shift)
+ *   are marked as `status: 5` (`MAKEUP`, `markedInExtra: true`) with their makeup score/remark,
+ *   superseding an earlier `P`/`K` absence from the main shift on the same day.
+ * - Students absent (`3`/`4`) who did not attend any sibling shift remain absent (unmade up).
+ */
+export function mergeSameDayClassAttendances(
+  pairs: SessionAttendancePair[],
+  primarySession: ClassSession,
+): AttendanceResponse | null {
+  if (pairs.length === 0) return null;
+  if (pairs.length === 1) return pairs[0].attendance;
+
+  const isExplicitExtra = (s: ClassSession) => Boolean(s.isExtra || s.isCatchup);
+  const hasPureMain = pairs.some(
+    (p) => !isExplicitExtra(p.session) && (p.session.makeupCount ?? 0) === 0,
+  );
+  const isMakeupShift = (s: ClassSession) =>
+    isExplicitExtra(s) || (hasPureMain && (s.makeupCount ?? 0) > 0);
+
+  const mainPairs = pairs
+    .filter((p) => !isMakeupShift(p.session))
+    .sort((a, b) => (a.session.startTime || '').localeCompare(b.session.startTime || ''));
+  const extraPairs = pairs
+    .filter((p) => isMakeupShift(p.session))
+    .sort((a, b) => (a.session.startTime || '').localeCompare(b.session.startTime || ''));
+
+  const studentMap = new Map<number, StudentAttendance>();
+
+  // 1. Seed from main sessions first
+  for (const { attendance } of mainPairs) {
+    for (const student of attendance.students || []) {
+      const existing = studentMap.get(student.studentId);
+      if (!existing) {
+        studentMap.set(student.studentId, { ...student });
+        continue;
+      }
+
+      const existingAttended = existing.status === 1 || existing.status === 5;
+      const incomingAttended = student.status === 1 || student.status === 5;
+
+      if (!existingAttended && incomingAttended) {
+        studentMap.set(student.studentId, {
+          ...existing,
+          ...student,
+          markedInExtra: Boolean(existing.markedInExtra || student.markedInExtra),
+        });
+      } else if (existing.status === null && student.status !== null) {
+        studentMap.set(student.studentId, {
+          ...existing,
+          ...student,
+          markedInExtra: Boolean(existing.markedInExtra || student.markedInExtra),
+        });
+      } else if (existingAttended && incomingAttended) {
+        studentMap.set(student.studentId, {
+          ...existing,
+          score: existing.score ?? student.score,
+          remark: existing.remark || student.remark,
+          note: existing.note || student.note,
+          markedInExtra: Boolean(existing.markedInExtra || student.markedInExtra),
+        });
+      }
+    }
+  }
+
+  // 2. Reconcile extra/makeup sessions of the same class on the same day
+  for (const { session, attendance } of extraPairs) {
+    const shiftIsExtra = isExplicitExtra(session);
+    for (const student of attendance.students || []) {
+      const attendedInExtra = student.status === 5 || student.status === 1;
+      const resolvedStatus = student.status === 5 || shiftIsExtra ? 5 : 1;
+      const existing = studentMap.get(student.studentId);
+
+      if (attendedInExtra) {
+        if (!existing) {
+          studentMap.set(student.studentId, {
+            ...student,
+            status: resolvedStatus,
+            markedInExtra: resolvedStatus === 5 ? true : Boolean(student.markedInExtra),
+          });
+        } else if (existing.status === 1) {
+          // Already attended main shift; keep main attendance, fill missing score/remark if any
+          studentMap.set(student.studentId, {
+            ...existing,
+            score: existing.score ?? student.score,
+            remark: existing.remark || student.remark,
+            note: existing.note || student.note,
+            markedInExtra: resolvedStatus === 5 ? true : Boolean(existing.markedInExtra),
+          });
+        } else {
+          // Was absent (P/K) or unmarked in main shift and attended makeup shift same day
+          studentMap.set(student.studentId, {
+            ...existing,
+            ...student,
+            status: resolvedStatus,
+            markedInExtra: resolvedStatus === 5 ? true : Boolean(existing.markedInExtra),
+            score: student.score ?? existing.score,
+            remark: student.remark || existing.remark,
+            note: student.note || existing.note,
+          });
+        }
+      } else if (!existing && mainPairs.length === 0) {
+        // Only extra sessions exist on this day: keep all rows from those extra sessions
+        studentMap.set(student.studentId, { ...student });
+      }
+    }
+  }
+
+  const primaryPair =
+    pairs.find(
+      (p) =>
+        p.session.classId === primarySession.classId &&
+        p.session.shiftId === primarySession.shiftId &&
+        Boolean(p.session.isExtra) === Boolean(primarySession.isExtra),
+    ) ??
+    mainPairs[0] ??
+    pairs[0];
+
+  const anyMarkedAt = pairs.find((p) => p.attendance.markedAt)?.attendance.markedAt ?? null;
+
+  return {
+    ...primaryPair.attendance,
+    markedAt: primaryPair.attendance.markedAt ?? anyMarkedAt,
+    students: Array.from(studentMap.values()),
+  };
+}
+
 export function buildReportRows(
   students: StudentAttendance[],
   sessionDate: string,
@@ -178,10 +314,11 @@ export function buildReportRows(
     const isExcused = student.status === 3;
     const isUnreachable = student.status === 4;
     const isAbsentPK = isExcused || isUnreachable;
+    const madeUpSameDay = student.status === 5 || Boolean(student.markedInExtra);
     const override = manualOverrides[student.studentId];
 
     if (isAbsentPK) {
-      const autoMakeupSchedule = followUpText;
+      const autoMakeupSchedule = madeUpSameDay ? '' : followUpText;
       const autoReinforcementSchedule = '';
       const makeupSchedule =
         override?.makeupSchedule !== undefined ? override.makeupSchedule : autoMakeupSchedule;
@@ -196,6 +333,7 @@ export function buildReportRows(
         fullName: student.fullName,
         status: student.status,
         statusCode: isExcused ? 'P' : 'K',
+        madeUpSameDay,
         rawScore: student.score,
         scoreDisplay: 'Nghỉ',
         remark: student.remark ?? '',
@@ -238,6 +376,7 @@ export function buildReportRows(
       fullName: student.fullName,
       status: student.status,
       statusCode,
+      madeUpSameDay,
       rawScore,
       scoreDisplay,
       remark: student.remark ?? '',
@@ -256,8 +395,11 @@ export function buildReportRows(
 
 export interface ReportFilterCounts {
   all: number;
+  present_and_makeup: number;
+  present_makeup_and_unmade_absent: number;
   makeup_only: number;
   present_only: number;
+  absent_not_made_up: number;
   absent_only: number;
   has_makeup_schedule: number;
   has_reinforcement: number;
@@ -267,8 +409,11 @@ export interface ReportFilterCounts {
 export function getReportFilterCounts(allRows: ReportRow[]): ReportFilterCounts {
   const counts: ReportFilterCounts = {
     all: allRows.length,
+    present_and_makeup: 0,
+    present_makeup_and_unmade_absent: 0,
     makeup_only: 0,
     present_only: 0,
+    absent_not_made_up: 0,
     absent_only: 0,
     has_makeup_schedule: 0,
     has_reinforcement: 0,
@@ -276,9 +421,19 @@ export function getReportFilterCounts(allRows: ReportRow[]): ReportFilterCounts 
   };
 
   for (const row of allRows) {
-    if (row.statusCode === 'MAKEUP') counts.makeup_only += 1;
-    if (row.statusCode === 'PRESENT') counts.present_only += 1;
-    if (row.statusCode === 'P' || row.statusCode === 'K') counts.absent_only += 1;
+    const isPresent = row.statusCode === 'PRESENT';
+    const isMakeup = row.statusCode === 'MAKEUP';
+    const isAbsent = row.statusCode === 'P' || row.statusCode === 'K';
+    const isAbsentNotMadeUp = isAbsent && !row.madeUpSameDay;
+
+    if (isMakeup) counts.makeup_only += 1;
+    if (isPresent) counts.present_only += 1;
+    if (isPresent || isMakeup) counts.present_and_makeup += 1;
+    if (isAbsentNotMadeUp) counts.absent_not_made_up += 1;
+    if (isPresent || isMakeup || isAbsentNotMadeUp) {
+      counts.present_makeup_and_unmade_absent += 1;
+    }
+    if (isAbsent) counts.absent_only += 1;
     const hasMakeup = Boolean(row.makeupSchedule.trim());
     const hasReinf = Boolean(row.reinforcementSchedule.trim());
     if (hasMakeup) counts.has_makeup_schedule += 1;
@@ -312,16 +467,28 @@ export function filterAndSortReportRows(
       : null;
 
   const filtered = allRows.filter((row) => {
+    const isPresent = row.statusCode === 'PRESENT';
+    const isMakeup = row.statusCode === 'MAKEUP';
     const isAbsent = row.statusCode === 'P' || row.statusCode === 'K';
+    const isAbsentNotMadeUp = isAbsent && !row.madeUpSameDay;
     const hasMakeup = Boolean(row.makeupSchedule.trim());
     const hasReinf = Boolean(row.reinforcementSchedule.trim());
 
     switch (filter.groupFilter) {
+      case 'present_and_makeup':
+        if (!isPresent && !isMakeup) return false;
+        break;
+      case 'present_makeup_and_unmade_absent':
+        if (!isPresent && !isMakeup && !isAbsentNotMadeUp) return false;
+        break;
       case 'makeup_only':
-        if (row.statusCode !== 'MAKEUP') return false;
+        if (!isMakeup) return false;
         break;
       case 'present_only':
-        if (row.statusCode !== 'PRESENT') return false;
+        if (!isPresent) return false;
+        break;
+      case 'absent_not_made_up':
+        if (!isAbsentNotMadeUp) return false;
         break;
       case 'absent_only':
         if (!isAbsent) return false;

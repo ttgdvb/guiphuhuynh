@@ -4,6 +4,7 @@ import {
   FileSpreadsheet,
   Filter,
   Images,
+  Layers,
   Plus,
   RotateCcw,
   Search,
@@ -53,6 +54,10 @@ interface ReportPreviewSheetProps {
   exportingImages?: boolean;
   imagePageSize?: number;
   onImagePageSizeChange?: (size: number) => void;
+  sameClassSessionCount?: number;
+  combineSameDayClass?: boolean;
+  onToggleCombineSameDayClass?: (next: boolean) => void;
+  mergedSessionsLabel?: string;
 }
 
 const IMAGE_PAGE_SIZE_OPTIONS = [10, 20, 30];
@@ -80,6 +85,10 @@ export function ReportPreviewSheet({
   exportingImages = false,
   imagePageSize = 20,
   onImagePageSizeChange,
+  sameClassSessionCount = 1,
+  combineSameDayClass = false,
+  onToggleCombineSameDayClass,
+  mergedSessionsLabel = '',
 }: ReportPreviewSheetProps) {
   if (!session) {
     return (
@@ -188,9 +197,11 @@ export function ReportPreviewSheet({
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                {session.shiftName} ({formatTimeRange(session.startTime, session.endTime)})
+                {combineSameDayClass && sameClassSessionCount > 1
+                  ? `Gộp ${sameClassSessionCount} ca (${mergedSessionsLabel})`
+                  : `${session.shiftName} (${formatTimeRange(session.startTime, session.endTime)})`}
               </span>
-              {session.isExtra && (
+              {!combineSameDayClass && session.isExtra && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-teal-700 font-medium">Ca bù / tăng cường</span>
@@ -207,7 +218,7 @@ export function ReportPreviewSheet({
                 Sẽ xuất: {exportCount}/{totalSessionStudents} HS
               </span>
               <span aria-hidden="true">·</span>
-              <span>Có mặt: {presentCount}</span>
+              <span>Chính đi học: {presentCount}</span>
               {makeupStudentCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -215,7 +226,16 @@ export function ReportPreviewSheet({
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <span>Nghỉ (P/K): {absentCount}</span>
+              <span
+                className={
+                  filterCounts.absent_not_made_up > 0 ? 'text-red-700 font-medium' : ''
+                }
+              >
+                Nghỉ chưa bù: {filterCounts.absent_not_made_up}
+                {absentCount !== filterCounts.absent_not_made_up
+                  ? ` (tổng P/K: ${absentCount})`
+                  : ''}
+              </span>
               <span aria-hidden="true">·</span>
               <span>Tăng cường: {reinforcementCount}</span>
               <span aria-hidden="true">·</span>
@@ -259,8 +279,73 @@ export function ReportPreviewSheet({
           )}
         </div>
 
+        {/* Quick Attendance Presets & Same-Day Class Merge */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Bộ lọc nhanh điểm danh">
+            {(
+              [
+                {
+                  id: 'all',
+                  label: `Tất cả (${filterCounts.all})`,
+                },
+                {
+                  id: 'present_and_makeup',
+                  label: `Chính + Bù (${filterCounts.present_and_makeup})`,
+                },
+                {
+                  id: 'present_makeup_and_unmade_absent',
+                  label: `Chính + Bù + Nghỉ chưa bù (${filterCounts.present_makeup_and_unmade_absent})`,
+                },
+                {
+                  id: 'absent_not_made_up',
+                  label: `Nghỉ chưa bù (${filterCounts.absent_not_made_up})`,
+                },
+              ] as const
+            ).map((preset) => {
+              const active = filter.groupFilter === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    onFilterChange({
+                      ...filter,
+                      groupFilter: preset.id,
+                    })
+                  }
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap font-mono-tabular ${
+                    active
+                      ? 'border-teal-600 bg-teal-50 text-teal-800 font-semibold'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {sameClassSessionCount > 1 && onToggleCombineSameDayClass && (
+            <button
+              type="button"
+              onClick={() => onToggleCombineSameDayClass(!combineSameDayClass)}
+              title="Gộp toàn bộ ca chính và ca bù cùng ngày của lớp này để đối chiếu học sinh đã bù và nghỉ chưa bù"
+              className={`h-8 inline-flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                combineSameDayClass
+                  ? 'border-teal-600 bg-teal-700 text-white hover:bg-teal-800'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+              {combineSameDayClass
+                ? `Đang gộp ${sameClassSessionCount} ca cùng ngày`
+                : `Gộp ${sameClassSessionCount} ca lớp ${attendance.className || session.className}`}
+            </button>
+          )}
+        </div>
+
         {/* Rich Export Filter Bar */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 shrink-0">
             <Filter className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
             <span>Bộ lọc xuất:</span>
@@ -279,9 +364,18 @@ export function ReportPreviewSheet({
             className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
           >
             <option value="all">Tất cả học sinh ({filterCounts.all})</option>
-            <option value="present_only">Chỉ học sinh có mặt ({filterCounts.present_only})</option>
+            <option value="present_and_makeup">
+              Chính đi học + Bù cùng ngày ({filterCounts.present_and_makeup})
+            </option>
+            <option value="present_makeup_and_unmade_absent">
+              Chính + Bù + Nghỉ chưa bù ({filterCounts.present_makeup_and_unmade_absent})
+            </option>
+            <option value="present_only">Chỉ lớp chính đi học ({filterCounts.present_only})</option>
             <option value="makeup_only">Chỉ học sinh học bù ({filterCounts.makeup_only})</option>
-            <option value="absent_only">Chỉ học sinh nghỉ P/K ({filterCounts.absent_only})</option>
+            <option value="absent_not_made_up">
+              Nghỉ nhưng chưa bù ({filterCounts.absent_not_made_up})
+            </option>
+            <option value="absent_only">Tất cả nghỉ P/K ({filterCounts.absent_only})</option>
             <option value="has_makeup_schedule">
               Có lịch học bù ({filterCounts.has_makeup_schedule})
             </option>

@@ -33,7 +33,9 @@ import {
   getDefaultStudentFilter,
   getReportFilterCounts,
   getTodayVietnamDate,
+  mergeSameDayClassAttendances,
   sortSessionsForSelect,
+  type SessionAttendancePair,
 } from './lib/reportLogic';
 import type {
   AttendanceResponse,
@@ -58,6 +60,19 @@ function createDefaultFilter(groupFilter: StudentFilterMode = 'all'): DailyRepor
   };
 }
 
+function getDefaultCombineSameDay(
+  session: ClassSession | null,
+  allSessions: ClassSession[],
+): boolean {
+  if (!session) return false;
+  const siblings = allSessions.filter((s) => s.classId === session.classId);
+  if (siblings.length <= 1) return false;
+  const isMakeupOnlyShift = Boolean(
+    session.isExtra || session.isCatchup || (session.makeupCount ?? 0) > 0,
+  );
+  return !isMakeupOnlyShift;
+}
+
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -78,6 +93,7 @@ export default function App() {
   const [attendance, setAttendance] = useState<AttendanceResponse | null>(null);
   const [attendanceLoading, setAttendanceLoading] = useState(false);
   const [attendanceError, setAttendanceError] = useState<string | null>(null);
+  const [combineSameDayClass, setCombineSameDayClass] = useState(false);
 
   const [rule, setRule] = useState<ReinforcementRule>({
     enabled: true,
@@ -110,6 +126,7 @@ export default function App() {
     attendanceReqSeq.current += 1;
     setSessions([]);
     setSelectedSession(null);
+    setCombineSameDayClass(false);
     setAttendance(null);
     setAttendanceLoading(false);
     setAttendanceError(null);
@@ -198,7 +215,12 @@ export default function App() {
   }, [user]);
 
   const loadAttendanceForSession = useCallback(
-    async (branchId: string, session: ClassSession) => {
+    async (
+      branchId: string,
+      session: ClassSession,
+      siblingSessions: ClassSession[] = [session],
+      shouldCombine = false,
+    ) => {
       const reqId = ++attendanceReqSeq.current;
       setAttendance(null);
       setManualOverrides({});
@@ -208,16 +230,59 @@ export default function App() {
       setExportError(null);
 
       try {
-        const data = await fetchSessionAttendance(
-          branchId,
-          session.classId,
-          session.shiftId,
-          session.date || selectedDate,
-          Boolean(session.isExtra),
-        );
-        if (reqId !== attendanceReqSeq.current) return;
-        setAttendance(data);
-        setManualOverrides({});
+        const targets =
+          shouldCombine && siblingSessions.length > 1 ? siblingSessions : [session];
+
+        if (targets.length === 1) {
+          const data = await fetchSessionAttendance(
+            branchId,
+            session.classId,
+            session.shiftId,
+            session.date || selectedDate,
+            Boolean(session.isExtra),
+          );
+          if (reqId !== attendanceReqSeq.current) return;
+          setAttendance(data);
+          setManualOverrides({});
+        } else {
+          const settled = await Promise.allSettled(
+            targets.map(async (target): Promise<SessionAttendancePair> => {
+              const data = await fetchSessionAttendance(
+                branchId,
+                target.classId,
+                target.shiftId,
+                target.date || selectedDate,
+                Boolean(target.isExtra),
+              );
+              return { session: target, attendance: data };
+            }),
+          );
+          if (reqId !== attendanceReqSeq.current) return;
+
+          for (const res of settled) {
+            if (res.status === 'rejected' && res.reason instanceof ApiError && res.reason.status === 401) {
+              return;
+            }
+          }
+
+          const fulfilledPairs = settled
+            .filter(
+              (res): res is PromiseFulfilledResult<SessionAttendancePair> =>
+                res.status === 'fulfilled',
+            )
+            .map((res) => res.value);
+
+          if (fulfilledPairs.length === 0) {
+            const firstErr = settled.find((res) => res.status === 'rejected') as
+              | PromiseRejectedResult
+              | undefined;
+            throw firstErr?.reason ?? new Error('Không thể tải danh sách học sinh của các ca học.');
+          }
+
+          const merged = mergeSameDayClassAttendances(fulfilledPairs, session);
+          setAttendance(merged);
+          setManualOverrides({});
+        }
       } catch (err) {
         if (reqId !== attendanceReqSeq.current) return;
         if (err instanceof ApiError && err.status === 401) return;
@@ -249,9 +314,10 @@ export default function App() {
         if (valid.length === 1) {
           const onlySession = valid[0];
           setSelectedSession(onlySession);
+          setCombineSameDayClass(false);
           setReportFilter(createDefaultFilter(getDefaultStudentFilter(onlySession)));
           setExcludedStudentIds(new Set());
-          void loadAttendanceForSession(branchId, onlySession);
+          void loadAttendanceForSession(branchId, onlySession, [onlySession], false);
         }
       } catch (err) {
         if (reqId !== sessionsReqSeq.current) return;
@@ -291,6 +357,8 @@ export default function App() {
 
   const handleSessionChange = (session: ClassSession | null) => {
     setSelectedSession(session);
+    const shouldCombine = getDefaultCombineSameDay(session, sessions);
+    setCombineSameDayClass(shouldCombine);
     setReportFilter(createDefaultFilter(getDefaultStudentFilter(session)));
     setExcludedStudentIds(new Set());
     if (!session) {
@@ -303,7 +371,35 @@ export default function App() {
       return;
     }
     if (selectedBranchId) {
-      void loadAttendanceForSession(selectedBranchId, session);
+      const siblings = sessions.filter((s) => s.classId === session.classId);
+      void loadAttendanceForSession(selectedBranchId, session, siblings, shouldCombine);
+    }
+  };
+
+  const sameClassSessions = useMemo(() => {
+    if (!selectedSession) return [];
+    return sessions.filter((s) => s.classId === selectedSession.classId);
+  }, [sessions, selectedSession]);
+
+  const mergedSessionsLabel = useMemo(() => {
+    if (sameClassSessions.length <= 1) return '';
+    return sameClassSessions
+      .map((s) => `${s.shiftName}${s.isExtra || (s.makeupCount ?? 0) > 0 ? ' (Bù)' : ''}`)
+      .join(' + ');
+  }, [sameClassSessions]);
+
+  const handleToggleCombineSameDayClass = (next: boolean) => {
+    setCombineSameDayClass(next);
+    setExcludedStudentIds(new Set());
+    setExportSuccessFile(null);
+    if (next && reportFilter.groupFilter === 'makeup_only') {
+      setReportFilter((prev) => ({
+        ...prev,
+        groupFilter: 'present_makeup_and_unmade_absent',
+      }));
+    }
+    if (selectedBranchId && selectedSession) {
+      void loadAttendanceForSession(selectedBranchId, selectedSession, sameClassSessions, next);
     }
   };
 
@@ -762,13 +858,22 @@ export default function App() {
                 onUpdateSchedule={handleUpdateSchedule}
                 onRetryAttendance={() => {
                   if (selectedBranchId && selectedSession) {
-                    void loadAttendanceForSession(selectedBranchId, selectedSession);
+                    void loadAttendanceForSession(
+                      selectedBranchId,
+                      selectedSession,
+                      sameClassSessions,
+                      combineSameDayClass,
+                    );
                   }
                 }}
                 onRequestExportImages={() => void handleExportReportImages()}
                 exportingImages={exportingReportImages}
                 imagePageSize={reportImagePageSize}
                 onImagePageSizeChange={setReportImagePageSize}
+                sameClassSessionCount={sameClassSessions.length}
+                combineSameDayClass={combineSameDayClass}
+                onToggleCombineSameDayClass={handleToggleCombineSameDayClass}
+                mergedSessionsLabel={mergedSessionsLabel}
               />
             </div>
           )}
