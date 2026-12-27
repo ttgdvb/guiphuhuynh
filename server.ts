@@ -38,7 +38,10 @@ const { baseUrl: API_BASE_URL, origin: API_ORIGIN } = resolveApiBaseUrl(
 const PROXY_COOKIE_NAME = 'vb_proxy_sid';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_PATTERN = /^\d{4}-\d{2}$/;
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const INT_PATTERN = /^\d{1,5}$/;
+const CSV_INT_PATTERN = /^\d+(,\d+)*$/;
 
 interface SessionEntry {
   upstreamCookie: string;
@@ -527,6 +530,260 @@ async function createServer(): Promise<void> {
         error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải hồ sơ nhân sự.' },
       });
     }
+  });
+
+  async function proxyBranchGet(
+    req: Request,
+    res: Response,
+    buildUrl: (branchId: string) => string | null,
+    errorMessage: string,
+  ): Promise<void> {
+    const session = requireSessionCookie(req, res);
+    if (!session) return;
+
+    const branchId = (req.header('x-branch-id') || '').trim();
+    if (!ID_PATTERN.test(branchId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_BRANCH', message: 'Thiếu hoặc sai mã cơ sở (X-Branch-Id).' },
+      });
+      return;
+    }
+
+    const targetUrl = buildUrl(branchId);
+    if (!targetUrl) return;
+
+    try {
+      const upstream = await forwardJson(targetUrl, {
+        method: 'GET',
+        cookie: session.cookie,
+        branchId,
+      });
+
+      if (upstream.status === 401) {
+        sessionStore.delete(session.sid);
+        clearProxySessionCookie(req, res);
+      }
+
+      res.status(upstream.status).json(upstream.data ?? {});
+    } catch {
+      res.status(502).json({
+        error: { code: 'UPSTREAM_UNAVAILABLE', message: errorMessage },
+      });
+    }
+  }
+
+  app.get('/api/branches/current/academic-years', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/branches/current/academic-years`,
+      'Không thể tải danh sách năm học của cơ sở.',
+    );
+  });
+
+  app.get('/api/students/facets', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/students/facets`);
+        const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+        if (/^[a-zA-Z0-9_-]{1,32}$/.test(status)) url.searchParams.set('status', status);
+        return url.toString();
+      },
+      'Không thể tải thống kê khối lớp học sinh.',
+    );
+  });
+
+  app.get('/api/students', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/students`);
+        const page = typeof req.query.page === 'string' ? req.query.page.trim() : '';
+        const pageSize = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim() : '';
+        const gradeLevel =
+          typeof req.query.gradeLevel === 'string' ? req.query.gradeLevel.trim() : '';
+        const gradeLevels =
+          typeof req.query.gradeLevels === 'string' ? req.query.gradeLevels.trim() : '';
+        const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+        const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+
+        if (INT_PATTERN.test(page)) url.searchParams.set('page', page);
+        if (INT_PATTERN.test(pageSize)) url.searchParams.set('pageSize', pageSize);
+        if (/^[0-9a-zA-Z_-]{1,16}$/.test(gradeLevel)) url.searchParams.set('gradeLevel', gradeLevel);
+        if (CSV_INT_PATTERN.test(gradeLevels)) url.searchParams.set('gradeLevels', gradeLevels);
+        if (/^[a-zA-Z0-9_-]{1,32}$/.test(status)) url.searchParams.set('status', status);
+        if (search) url.searchParams.set('search', search);
+        return url.toString();
+      },
+      'Không thể tải danh sách học sinh.',
+    );
+  });
+
+  app.get('/api/subjects', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/subjects`,
+      'Không thể tải danh mục môn học.',
+    );
+  });
+
+  app.get('/api/classes', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/classes`);
+        const academicYearId =
+          typeof req.query.academicYearId === 'string' ? req.query.academicYearId.trim() : '';
+        if (ID_PATTERN.test(academicYearId)) {
+          url.searchParams.set('academicYearId', academicYearId);
+        }
+        return url.toString();
+      },
+      'Không thể tải danh sách lớp học.',
+    );
+  });
+
+  app.get('/api/classes/:classId/schedules', async (req, res) => {
+    const classId = (req.params.classId || '').trim();
+    if (!ID_PATTERN.test(classId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_PARAMS', message: 'Mã lớp không hợp lệ.' },
+      });
+      return;
+    }
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/classes/${encodeURIComponent(classId)}/schedules`,
+      'Không thể tải lịch học của lớp.',
+    );
+  });
+
+  app.get('/api/classes/:classId/enrollments', async (req, res) => {
+    const classId = (req.params.classId || '').trim();
+    if (!ID_PATTERN.test(classId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_PARAMS', message: 'Mã lớp không hợp lệ.' },
+      });
+      return;
+    }
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/classes/${encodeURIComponent(classId)}/enrollments`);
+        const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+        if (/^[a-zA-Z0-9_-]{1,32}$/.test(status)) url.searchParams.set('status', status);
+        return url.toString();
+      },
+      'Không thể tải danh sách ghi danh của lớp.',
+    );
+  });
+
+  app.get('/api/class-sessions/calendar', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+        const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+        const view = typeof req.query.view === 'string' ? req.query.view.trim() : 'summary';
+        const classIds = typeof req.query.classIds === 'string' ? req.query.classIds.trim() : '';
+
+        if (!DATE_PATTERN.test(from) || !DATE_PATTERN.test(to)) {
+          res.status(400).json({
+            error: { code: 'INVALID_DATE', message: 'Khoảng ngày from/to phải có định dạng YYYY-MM-DD.' },
+          });
+          return null;
+        }
+
+        const url = new URL(`${API_BASE_URL}/class-sessions/calendar`);
+        url.searchParams.set('from', from);
+        url.searchParams.set('to', to);
+        if (view === 'summary' || view === 'detail') {
+          url.searchParams.set('view', view);
+        }
+        if (classIds && /^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$/.test(classIds)) {
+          url.searchParams.set('classIds', classIds);
+        }
+        return url.toString();
+      },
+      'Không thể tải lịch buổi học trong tháng.',
+    );
+  });
+
+  app.get('/api/tuition/settings', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/tuition/settings`,
+      'Không thể tải cấu hình học phí của cơ sở.',
+    );
+  });
+
+  app.get('/api/tuition/periods/:month/notices', async (req, res) => {
+    const month = (req.params.month || '').trim();
+    if (!MONTH_PATTERN.test(month)) {
+      res.status(400).json({
+        error: { code: 'INVALID_MONTH', message: 'Tháng phải có định dạng YYYY-MM.' },
+      });
+      return;
+    }
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/tuition/periods/${encodeURIComponent(month)}/notices`);
+        const page = typeof req.query.page === 'string' ? req.query.page.trim() : '';
+        const pageSize = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim() : '';
+        const gradeLevel =
+          typeof req.query.gradeLevel === 'string' ? req.query.gradeLevel.trim() : '';
+        if (INT_PATTERN.test(page)) url.searchParams.set('page', page);
+        if (INT_PATTERN.test(pageSize)) url.searchParams.set('pageSize', pageSize);
+        if (/^[0-9a-zA-Z_-]{1,16}$/.test(gradeLevel)) url.searchParams.set('gradeLevel', gradeLevel);
+        return url.toString();
+      },
+      'Không thể tải phiếu báo học phí của kỳ.',
+    );
+  });
+
+  app.get('/api/tuition/debts', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/tuition/debts`);
+        const page = typeof req.query.page === 'string' ? req.query.page.trim() : '';
+        const pageSize = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim() : '';
+        if (INT_PATTERN.test(page)) url.searchParams.set('page', page);
+        if (INT_PATTERN.test(pageSize)) url.searchParams.set('pageSize', pageSize);
+        return url.toString();
+      },
+      'Không thể tải danh sách công nợ học phí.',
+    );
+  });
+
+  app.get('/api/tuition/vouchers', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/tuition/vouchers`);
+        const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+        const page = typeof req.query.page === 'string' ? req.query.page.trim() : '';
+        const pageSize = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim() : '';
+        if (MONTH_PATTERN.test(month)) url.searchParams.set('month', month);
+        if (INT_PATTERN.test(page)) url.searchParams.set('page', page);
+        if (INT_PATTERN.test(pageSize)) url.searchParams.set('pageSize', pageSize);
+        return url.toString();
+      },
+      'Không thể tải danh sách phiếu thu học phí.',
+    );
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -123,7 +123,7 @@ export interface ReportRow {
   note: string;
 }
 
-export type MainTab = 'daily_report' | 'staff_checkouts';
+export type MainTab = 'daily_report' | 'staff_checkouts' | 'accounting';
 
 export interface BranchUser {
   id: number;

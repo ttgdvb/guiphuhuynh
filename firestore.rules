@@ -18,6 +18,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidNumberRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
     function isValidStaffCheckout(data) {
       return data.keys().hasAll([
         'branchId',
@@ -95,6 +99,168 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidAccountingBranchConfig(data) {
+      return data.keys().hasAll([
+        'branchId',
+        'defaultUnitPrice',
+        'mathPrice',
+        'chemistryPrice',
+        'physicsPrice',
+        'englishPrice',
+        'highlightMissingPhone',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'branchId',
+        'defaultUnitPrice',
+        'mathPrice',
+        'chemistryPrice',
+        'physicsPrice',
+        'englishPrice',
+        'highlightMissingPhone',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      isValidNumberRange(data.defaultUnitPrice, 0, 100000) &&
+      isValidNumberRange(data.mathPrice, 0, 100000) &&
+      isValidNumberRange(data.chemistryPrice, 0, 100000) &&
+      isValidNumberRange(data.physicsPrice, 0, 100000) &&
+      isValidNumberRange(data.englishPrice, 0, 100000) &&
+      data.highlightMissingPhone is bool &&
+      data.updatedBy is string && data.updatedBy.size() <= 150 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingStudentProfile(data) {
+      return data.keys().hasAll([
+        'branchId',
+        'studentKey',
+        'gradeLevel',
+        'fullName',
+        'fatherPhone',
+        'motherPhone',
+        'defaultNote',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'branchId',
+        'studentKey',
+        'gradeLevel',
+        'fullName',
+        'fatherPhone',
+        'motherPhone',
+        'defaultNote',
+        'updatedAt'
+      ]) &&
+      data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.studentKey is string && data.studentKey.size() >= 1 && data.studentKey.size() <= 64 && data.studentKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 16 && data.gradeLevel.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
+      data.fatherPhone is string && data.fatherPhone.size() <= 32 &&
+      data.motherPhone is string && data.motherPhone.size() <= 32 &&
+      data.defaultNote is string && data.defaultNote.size() <= 200 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingLedgerEntry(data) {
+      return data.keys().hasAll([
+        'branchId',
+        'yearMonth',
+        'gradeLevel',
+        'studentKey',
+        'sortOrder',
+        'fullName',
+        'fatherPhone',
+        'motherPhone',
+        'mathSessions',
+        'mathAmount',
+        'mathOldDebt',
+        'chemistrySessions',
+        'chemistryAmount',
+        'chemistryOldDebt',
+        'physicsSessions',
+        'physicsAmount',
+        'physicsOldDebt',
+        'englishSessions',
+        'englishAmount',
+        'englishOldDebt',
+        'paidAmount',
+        'paidDate',
+        'collector',
+        'payer',
+        'note',
+        'highlightName',
+        'highlightFatherPhone',
+        'highlightMotherPhone',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'branchId',
+        'yearMonth',
+        'gradeLevel',
+        'studentKey',
+        'sortOrder',
+        'fullName',
+        'fatherPhone',
+        'motherPhone',
+        'mathSessions',
+        'mathAmount',
+        'mathOldDebt',
+        'chemistrySessions',
+        'chemistryAmount',
+        'chemistryOldDebt',
+        'physicsSessions',
+        'physicsAmount',
+        'physicsOldDebt',
+        'englishSessions',
+        'englishAmount',
+        'englishOldDebt',
+        'paidAmount',
+        'paidDate',
+        'collector',
+        'payer',
+        'note',
+        'highlightName',
+        'highlightFatherPhone',
+        'highlightMotherPhone',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.yearMonth is string && data.yearMonth.size() == 7 && data.yearMonth.matches('^\\d{4}-\\d{2}$') &&
+      data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 16 && data.gradeLevel.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.studentKey is string && data.studentKey.size() >= 1 && data.studentKey.size() <= 64 && data.studentKey.matches('^[a-zA-Z0-9_\\-]+$') &&
+      isValidNumberRange(data.sortOrder, 0, 10000) &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
+      data.fatherPhone is string && data.fatherPhone.size() <= 32 &&
+      data.motherPhone is string && data.motherPhone.size() <= 32 &&
+      isValidNumberRange(data.mathSessions, 0, 100) &&
+      isValidNumberRange(data.mathAmount, 0, 1000000) &&
+      isValidNumberRange(data.mathOldDebt, -1000000, 1000000) &&
+      isValidNumberRange(data.chemistrySessions, 0, 100) &&
+      isValidNumberRange(data.chemistryAmount, 0, 1000000) &&
+      isValidNumberRange(data.chemistryOldDebt, -1000000, 1000000) &&
+      isValidNumberRange(data.physicsSessions, 0, 100) &&
+      isValidNumberRange(data.physicsAmount, 0, 1000000) &&
+      isValidNumberRange(data.physicsOldDebt, -1000000, 1000000) &&
+      isValidNumberRange(data.englishSessions, 0, 100) &&
+      isValidNumberRange(data.englishAmount, 0, 1000000) &&
+      isValidNumberRange(data.englishOldDebt, -1000000, 1000000) &&
+      isValidNumberRange(data.paidAmount, -1, 5000000) &&
+      data.paidDate is string && data.paidDate.size() <= 32 &&
+      data.collector is string && data.collector.size() <= 150 &&
+      data.payer is string && data.payer.size() <= 150 &&
+      data.note is string && data.note.size() <= 200 &&
+      data.highlightName is bool &&
+      data.highlightFatherPhone is bool &&
+      data.highlightMotherPhone is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     match /staff_checkouts/{checkoutId} {
       allow get: if isValidId(checkoutId);
 
@@ -156,6 +322,113 @@ service cloud.firestore {
         ]);
 
       allow delete: if false;
+    }
+
+    match /accounting_configs/{branchId} {
+      allow get: if isValidId(branchId);
+
+      allow list: if false;
+
+      allow create: if isValidId(branchId) &&
+        isValidAccountingBranchConfig(incoming()) &&
+        branchId == incoming().branchId &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(branchId) &&
+        isValidAccountingBranchConfig(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'defaultUnitPrice',
+          'mathPrice',
+          'chemistryPrice',
+          'physicsPrice',
+          'englishPrice',
+          'highlightMissingPhone',
+          'updatedBy',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /accounting_student_profiles/{profileKey} {
+      allow get: if isValidId(profileKey);
+
+      allow list: if request.query.limit != null &&
+        request.query.limit <= 500;
+
+      allow create: if isValidId(profileKey) &&
+        isValidAccountingStudentProfile(incoming()) &&
+        profileKey == incoming().branchId + '_' + incoming().studentKey &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(profileKey) &&
+        isValidAccountingStudentProfile(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().studentKey == existing().studentKey &&
+        incoming().updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'gradeLevel',
+          'fullName',
+          'fatherPhone',
+          'motherPhone',
+          'defaultNote',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(profileKey);
+    }
+
+    match /accounting_entries/{entryId} {
+      allow get: if isValidId(entryId);
+
+      allow list: if request.query.limit != null &&
+        request.query.limit <= 500;
+
+      allow create: if isValidId(entryId) &&
+        isValidAccountingLedgerEntry(incoming()) &&
+        entryId == incoming().branchId + '_' + incoming().yearMonth + '_' + incoming().gradeLevel + '_' + incoming().studentKey &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(entryId) &&
+        isValidAccountingLedgerEntry(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().yearMonth == existing().yearMonth &&
+        incoming().gradeLevel == existing().gradeLevel &&
+        incoming().studentKey == existing().studentKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'sortOrder',
+          'fullName',
+          'fatherPhone',
+          'motherPhone',
+          'mathSessions',
+          'mathAmount',
+          'mathOldDebt',
+          'chemistrySessions',
+          'chemistryAmount',
+          'chemistryOldDebt',
+          'physicsSessions',
+          'physicsAmount',
+          'physicsOldDebt',
+          'englishSessions',
+          'englishAmount',
+          'englishOldDebt',
+          'paidAmount',
+          'paidDate',
+          'collector',
+          'payer',
+          'note',
+          'highlightName',
+          'highlightFatherPhone',
+          'highlightMotherPhone',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(entryId);
     }
   }
 }

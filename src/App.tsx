@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Download, Images, LogOut } from 'lucide-react';
+import { AccountingView } from './components/AccountingView';
 import { CheckoutImagesModal } from './components/CheckoutImagesModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginForm } from './components/LoginForm';
 import { ReportPreviewSheet } from './components/ReportPreviewSheet';
 import { ReportSidebar } from './components/ReportSidebar';
 import { StaffCheckoutView } from './components/StaffCheckoutView';
+import {
+  exportAccountingToExcel,
+  type AccountingExportInput,
+} from './lib/accountingExcel';
 import {
   ApiError,
   fetchBranches,
@@ -118,6 +123,8 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [staffCheckoutExportData, setStaffCheckoutExportData] =
     useState<StaffCheckoutsExportInput | null>(null);
+  const [accountingExportData, setAccountingExportData] =
+    useState<AccountingExportInput | null>(null);
 
   const sessionsReqSeq = useRef(0);
   const attendanceReqSeq = useRef(0);
@@ -585,6 +592,24 @@ export default function App() {
     }
   }, [staffCheckoutExportData, exporting]);
 
+  const handleExportAccountingExcel = useCallback(async () => {
+    if (!accountingExportData || exporting || accountingExportData.rows.length === 0) return;
+    setExporting(true);
+    setExportError(null);
+    setExportSuccessFile(null);
+
+    try {
+      const filename = await exportAccountingToExcel(accountingExportData);
+      setExportSuccessFile(filename);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Xuất file Excel kế toán thất bại. Vui lòng thử lại.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [accountingExportData, exporting]);
+
   const handleTabChange = (tab: MainTab) => {
     setActiveTab(tab);
     setExportSuccessFile(null);
@@ -641,6 +666,10 @@ export default function App() {
     staffCheckoutExportData && !exporting && staffCheckoutExportData.rows.length > 0,
   );
 
+  const canExportAccounting = Boolean(
+    accountingExportData && !exporting && accountingExportData.rows.length > 0,
+  );
+
   return (
     <ErrorBoundary>
       <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -679,6 +708,18 @@ export default function App() {
                 }`}
               >
                 Báo giờ về
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleTabChange('accounting')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === 'accounting'
+                    ? 'font-semibold text-teal-700'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Kế toán
               </button>
 
               <span className="text-slate-300 shrink-0" aria-hidden="true">
@@ -742,6 +783,18 @@ export default function App() {
                   {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
                 </button>
               )}
+
+              {activeTab === 'accounting' && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportAccountingExcel()}
+                  disabled={!canExportAccounting}
+                  className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -771,6 +824,17 @@ export default function App() {
               }`}
             >
               Báo giờ về
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('accounting')}
+              className={`whitespace-nowrap shrink-0 pb-1 ${
+                activeTab === 'accounting'
+                  ? 'font-semibold text-teal-700 border-b-2 border-teal-700'
+                  : 'text-slate-600'
+              }`}
+            >
+              Kế toán
             </button>
           </nav>
         </header>
@@ -887,6 +951,19 @@ export default function App() {
               onBranchChange={handleBranchChange}
               onExportDataChange={setStaffCheckoutExportData}
               onRequestExport={() => void handleExportCheckoutsExcel()}
+              exporting={exporting}
+            />
+          )}
+
+          {activeTab === 'accounting' && (
+            <AccountingView
+              user={user}
+              branches={branches}
+              branchesLoading={branchesLoading}
+              selectedBranchId={selectedBranchId}
+              onBranchChange={handleBranchChange}
+              onExportDataChange={setAccountingExportData}
+              onRequestExport={() => void handleExportAccountingExcel()}
               exporting={exporting}
             />
           )}

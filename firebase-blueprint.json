@@ -144,6 +144,300 @@
         "isActive",
         "updatedAt"
       ]
+    },
+    "AccountingBranchConfig": {
+      "title": "AccountingBranchConfig",
+      "description": "Cấu hình đơn giá học phí theo từng cơ sở và tùy chọn đánh dấu trên sổ kế toán (đơn vị: nghìn đồng).",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "description": "ID cơ sở trong hệ thống Việt Bắc.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "defaultUnitPrice": {
+          "type": "number",
+          "description": "Đơn giá mặc định mỗi buổi (nghìn đồng)."
+        },
+        "mathPrice": {
+          "type": "number",
+          "description": "Đơn giá môn Toán mỗi buổi (nghìn đồng)."
+        },
+        "chemistryPrice": {
+          "type": "number",
+          "description": "Đơn giá môn Hóa học mỗi buổi (nghìn đồng)."
+        },
+        "physicsPrice": {
+          "type": "number",
+          "description": "Đơn giá môn Vật Lý mỗi buổi (nghìn đồng)."
+        },
+        "englishPrice": {
+          "type": "number",
+          "description": "Đơn giá môn Tiếng Anh mỗi buổi (nghìn đồng)."
+        },
+        "highlightMissingPhone": {
+          "type": "boolean",
+          "description": "Tự động tô vàng ô SĐT Bố/Mẹ còn trống khi xuất Excel."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Tên người cập nhật gần nhất.",
+          "maxLength": 150
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm cập nhật phía máy chủ."
+        }
+      },
+      "required": [
+        "branchId",
+        "defaultUnitPrice",
+        "mathPrice",
+        "chemistryPrice",
+        "physicsPrice",
+        "englishPrice",
+        "highlightMissingPhone",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "AccountingStudentProfile": {
+      "title": "AccountingStudentProfile",
+      "description": "Hồ sơ học sinh tái sử dụng qua các tháng kế toán (SĐT Bố/Mẹ, ghi chú miễn giảm %).",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "description": "ID cơ sở.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentKey": {
+          "type": "string",
+          "description": "Khóa định danh học sinh (ID Việt Bắc hoặc mã import).",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gradeLevel": {
+          "type": "string",
+          "description": "Khối lớp (ví dụ 12, 11, 10, 9).",
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Họ và tên học sinh.",
+          "maxLength": 150
+        },
+        "fatherPhone": {
+          "type": "string",
+          "description": "Số điện thoại Bố.",
+          "maxLength": 32
+        },
+        "motherPhone": {
+          "type": "string",
+          "description": "Số điện thoại Mẹ.",
+          "maxLength": 32
+        },
+        "defaultNote": {
+          "type": "string",
+          "description": "Ghi chú cố định (ví dụ 70% học phí).",
+          "maxLength": 200
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm cập nhật gần nhất."
+        }
+      },
+      "required": [
+        "branchId",
+        "studentKey",
+        "gradeLevel",
+        "fullName",
+        "fatherPhone",
+        "motherPhone",
+        "defaultNote",
+        "updatedAt"
+      ]
+    },
+    "AccountingLedgerEntry": {
+      "title": "AccountingLedgerEntry",
+      "description": "Một dòng học sinh trong sổ kế toán tháng của khối lớp tại cơ sở (đơn vị tiền: nghìn đồng).",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "description": "ID cơ sở.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "yearMonth": {
+          "type": "string",
+          "description": "Tháng kế toán (YYYY-MM).",
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "gradeLevel": {
+          "type": "string",
+          "description": "Khối lớp (ví dụ 12, 11, 10).",
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentKey": {
+          "type": "string",
+          "description": "Khóa định danh học sinh.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Thứ tự hiển thị STT trong sổ."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Họ và tên học sinh.",
+          "maxLength": 150
+        },
+        "fatherPhone": {
+          "type": "string",
+          "description": "Số điện thoại Bố.",
+          "maxLength": 32
+        },
+        "motherPhone": {
+          "type": "string",
+          "description": "Số điện thoại Mẹ.",
+          "maxLength": 32
+        },
+        "mathSessions": {
+          "type": "number",
+          "description": "Số buổi môn Toán."
+        },
+        "mathAmount": {
+          "type": "number",
+          "description": "Số tiền môn Toán tháng này (nghìn đồng)."
+        },
+        "mathOldDebt": {
+          "type": "number",
+          "description": "Nợ cũ môn Toán (nghìn đồng)."
+        },
+        "chemistrySessions": {
+          "type": "number",
+          "description": "Số buổi môn Hóa học."
+        },
+        "chemistryAmount": {
+          "type": "number",
+          "description": "Số tiền môn Hóa học tháng này (nghìn đồng)."
+        },
+        "chemistryOldDebt": {
+          "type": "number",
+          "description": "Nợ cũ môn Hóa học (nghìn đồng)."
+        },
+        "physicsSessions": {
+          "type": "number",
+          "description": "Số buổi môn Vật Lý."
+        },
+        "physicsAmount": {
+          "type": "number",
+          "description": "Số tiền môn Vật Lý tháng này (nghìn đồng)."
+        },
+        "physicsOldDebt": {
+          "type": "number",
+          "description": "Nợ cũ môn Vật Lý (nghìn đồng)."
+        },
+        "englishSessions": {
+          "type": "number",
+          "description": "Số buổi môn Tiếng Anh."
+        },
+        "englishAmount": {
+          "type": "number",
+          "description": "Số tiền môn Tiếng Anh tháng này (nghìn đồng)."
+        },
+        "englishOldDebt": {
+          "type": "number",
+          "description": "Nợ cũ môn Tiếng Anh (nghìn đồng)."
+        },
+        "paidAmount": {
+          "type": "number",
+          "description": "Tổng số tiền thu/cần thu hiển thị tại cột Số tiền (nghìn đồng, -1 nếu dùng tự tính)."
+        },
+        "paidDate": {
+          "type": "string",
+          "description": "Ngày thu học phí.",
+          "maxLength": 32
+        },
+        "collector": {
+          "type": "string",
+          "description": "Người thu tiền.",
+          "maxLength": 150
+        },
+        "payer": {
+          "type": "string",
+          "description": "Người nộp tiền.",
+          "maxLength": 150
+        },
+        "note": {
+          "type": "string",
+          "description": "Ghi chú (ví dụ 70%).",
+          "maxLength": 200
+        },
+        "highlightName": {
+          "type": "boolean",
+          "description": "Đánh dấu nền vàng ô Họ tên."
+        },
+        "highlightFatherPhone": {
+          "type": "boolean",
+          "description": "Đánh dấu nền vàng ô SĐT Bố."
+        },
+        "highlightMotherPhone": {
+          "type": "boolean",
+          "description": "Đánh dấu nền vàng ô SĐT Mẹ."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm tạo bản ghi phía máy chủ."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm cập nhật bản ghi phía máy chủ."
+        }
+      },
+      "required": [
+        "branchId",
+        "yearMonth",
+        "gradeLevel",
+        "studentKey",
+        "sortOrder",
+        "fullName",
+        "fatherPhone",
+        "motherPhone",
+        "mathSessions",
+        "mathAmount",
+        "mathOldDebt",
+        "chemistrySessions",
+        "chemistryAmount",
+        "chemistryOldDebt",
+        "physicsSessions",
+        "physicsAmount",
+        "physicsOldDebt",
+        "englishSessions",
+        "englishAmount",
+        "englishOldDebt",
+        "paidAmount",
+        "paidDate",
+        "collector",
+        "payer",
+        "note",
+        "highlightName",
+        "highlightFatherPhone",
+        "highlightMotherPhone",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -158,6 +452,24 @@
         "$ref": "#/entities/BranchStaff"
       },
       "description": "Danh bạ tài khoản đăng nhập theo cơ sở theo khóa {branchId}_{vbUserId}."
+    },
+    "/accounting_configs/{branchId}": {
+      "schema": {
+        "$ref": "#/entities/AccountingBranchConfig"
+      },
+      "description": "Cấu hình đơn giá học phí theo từng cơ sở với khóa {branchId}."
+    },
+    "/accounting_student_profiles/{profileKey}": {
+      "schema": {
+        "$ref": "#/entities/AccountingStudentProfile"
+      },
+      "description": "Danh bạ thông tin học sinh tái sử dụng cho kế toán (SĐT Bố/Mẹ, ghi chú %) với khóa {branchId}_{studentKey}."
+    },
+    "/accounting_entries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/AccountingLedgerEntry"
+      },
+      "description": "Sổ kế toán học phí theo tháng và khối lớp với khóa {branchId}_{yearMonth}_{gradeLevel}_{studentKey}."
     }
   }
 }

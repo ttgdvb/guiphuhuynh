@@ -2,7 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const DEFAULT_API_BASE_URL = 'https://app.giaoducvietbac.edu.vn/api';
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_PATTERN = /^\d{4}-\d{2}$/;
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const INT_PATTERN = /^\d{1,5}$/;
+const CSV_INT_PATTERN = /^\d+(,\d+)*$/;
 const MAX_BODY_BYTES = 64 * 1024;
 
 interface VercelRequest extends IncomingMessage {
@@ -423,6 +426,81 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     } catch {
       sendJson(res, 502, {
         error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải hồ sơ nhân sự.' },
+      });
+    }
+    return;
+  }
+
+  if (method === 'GET' && (
+    routePath === 'branches/current/academic-years' ||
+    routePath === 'students/facets' ||
+    routePath === 'students' ||
+    routePath === 'subjects' ||
+    routePath === 'classes' ||
+    routePath === 'class-sessions/calendar' ||
+    routePath === 'tuition/settings' ||
+    routePath === 'tuition/debts' ||
+    routePath === 'tuition/vouchers' ||
+    /^classes\/[a-zA-Z0-9_-]{1,64}\/(schedules|enrollments)$/.test(routePath) ||
+    /^tuition\/periods\/\d{4}-\d{2}\/notices$/.test(routePath)
+  )) {
+    const branchId = getHeader(req, 'x-branch-id').trim();
+    if (!ID_PATTERN.test(branchId)) {
+      sendJson(res, 400, {
+        error: { code: 'INVALID_BRANCH', message: 'Thiếu hoặc sai mã cơ sở (X-Branch-Id).' },
+      });
+      return;
+    }
+
+    const target = new URL(`${apiBaseUrl}/${routePath}`);
+
+    if (routePath === 'class-sessions/calendar') {
+      const from = (parsedUrl.searchParams.get('from') || '').trim();
+      const to = (parsedUrl.searchParams.get('to') || '').trim();
+      const view = (parsedUrl.searchParams.get('view') || 'summary').trim();
+      const classIds = (parsedUrl.searchParams.get('classIds') || '').trim();
+      if (!DATE_PATTERN.test(from) || !DATE_PATTERN.test(to)) {
+        sendJson(res, 400, {
+          error: { code: 'INVALID_DATE', message: 'Khoảng ngày from/to phải có định dạng YYYY-MM-DD.' },
+        });
+        return;
+      }
+      target.searchParams.set('from', from);
+      target.searchParams.set('to', to);
+      if (view === 'summary' || view === 'detail') target.searchParams.set('view', view);
+      if (classIds && /^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$/.test(classIds)) {
+        target.searchParams.set('classIds', classIds);
+      }
+    } else {
+      const page = (parsedUrl.searchParams.get('page') || '').trim();
+      const pageSize = (parsedUrl.searchParams.get('pageSize') || '').trim();
+      const gradeLevel = (parsedUrl.searchParams.get('gradeLevel') || '').trim();
+      const gradeLevels = (parsedUrl.searchParams.get('gradeLevels') || '').trim();
+      const academicYearId = (parsedUrl.searchParams.get('academicYearId') || '').trim();
+      const status = (parsedUrl.searchParams.get('status') || '').trim();
+      const month = (parsedUrl.searchParams.get('month') || '').trim();
+      const search = (parsedUrl.searchParams.get('search') || '').trim().slice(0, 100);
+      if (INT_PATTERN.test(page)) target.searchParams.set('page', page);
+      if (INT_PATTERN.test(pageSize)) target.searchParams.set('pageSize', pageSize);
+      if (/^[0-9a-zA-Z_-]{1,16}$/.test(gradeLevel)) target.searchParams.set('gradeLevel', gradeLevel);
+      if (CSV_INT_PATTERN.test(gradeLevels)) target.searchParams.set('gradeLevels', gradeLevels);
+      if (ID_PATTERN.test(academicYearId) && routePath === 'classes') {
+        target.searchParams.set('academicYearId', academicYearId);
+      }
+      if (/^[a-zA-Z0-9_-]{1,32}$/.test(status)) target.searchParams.set('status', status);
+      if (MONTH_PATTERN.test(month)) target.searchParams.set('month', month);
+      if (search && routePath === 'students') target.searchParams.set('search', search);
+    }
+
+    try {
+      await forwardToBackend(
+        target.toString(),
+        { method: 'GET', apiOrigin, cookieHeader, branchId },
+        res,
+      );
+    } catch {
+      sendJson(res, 502, {
+        error: { code: 'UPSTREAM_UNAVAILABLE', message: 'Không thể tải dữ liệu từ máy chủ Việt Bắc.' },
       });
     }
     return;

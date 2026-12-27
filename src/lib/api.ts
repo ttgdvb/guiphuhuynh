@@ -238,3 +238,474 @@ export async function fetchStaffProfilesAllPages(branchId: string): Promise<Bran
 
   return collected;
 }
+
+export type ServerId = string | number;
+
+export function toIdKey(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+export interface ServerAcademicYear {
+  id: ServerId;
+  startYear?: number | null;
+  startsOn?: string | null;
+  endedOn?: string | null;
+  lockedAt?: string | null;
+}
+
+export interface ServerStudentFacets {
+  gradeCounts?: Record<string, number> | null;
+  subjects?: Array<{ id: ServerId; name: string; count?: number }> | null;
+  classes?: Array<{ id: ServerId; name: string; count?: number }> | null;
+}
+
+export interface ServerSubject {
+  id: ServerId;
+  name: string;
+  code?: string | null;
+}
+
+export interface ServerClassSchedule {
+  id?: ServerId;
+  weekday: number | string;
+  shiftId?: ServerId;
+  shiftName?: string;
+  startTime?: string;
+  endTime?: string;
+  isActive?: boolean;
+}
+
+export interface ServerClass {
+  id: ServerId;
+  name: string;
+  type?: string | null;
+  gradeLevel?: string | number | null;
+  subjectId?: ServerId | null;
+  subjectName?: string | null;
+  subjectCode?: string | null;
+  academicYearId?: ServerId | null;
+  academicYearOpen?: boolean;
+  assignedStudentCount?: number | null;
+  mainSchedule?: ServerClassSchedule[] | null;
+}
+
+export interface ServerClassEnrollment {
+  id?: ServerId;
+  studentId?: ServerId;
+  student?: {
+    id?: ServerId;
+    fullName?: string;
+    gradeLevel?: string | number | null;
+  } | null;
+  fullName?: string;
+  studentName?: string;
+  gradeLevel?: string | number | null;
+  status?: string;
+  startsOn?: string | null;
+  endedOn?: string | null;
+}
+
+export interface ServerStudentRecord {
+  id: ServerId;
+  code?: string | null;
+  fullName: string;
+  gradeLevel?: string | number | null;
+  status?: string | null;
+  fatherName?: string | null;
+  fatherPhone?: string | null;
+  motherName?: string | null;
+  motherPhone?: string | null;
+  otherContactName?: string | null;
+  otherContactPhone?: string | null;
+  enrollments?: Array<{
+    id?: ServerId;
+    classId?: ServerId;
+    className?: string;
+    subjectId?: ServerId;
+    subjectName?: string;
+    status?: string;
+    startsOn?: string | null;
+    endedOn?: string | null;
+  }>;
+  classes?: Array<{
+    id?: ServerId;
+    classId?: ServerId;
+    name?: string;
+    className?: string;
+    subjectId?: ServerId;
+    subjectName?: string;
+  }>;
+}
+
+export interface ServerTuitionSettings {
+  unitPrice?: number | null;
+  pricePerSession?: number | null;
+  currentRate?: {
+    unitPrice?: number | null;
+    pricePerSession?: number | null;
+    rate?: number | null;
+  } | null;
+  rates?: Array<{
+    unitPrice?: number | null;
+    pricePerSession?: number | null;
+    rate?: number | null;
+    effectiveFrom?: string | null;
+    gradeLevel?: string | number | null;
+    subjectId?: ServerId | null;
+  }>;
+}
+
+export interface ServerTuitionNoticeLine {
+  subjectId?: ServerId | null;
+  subjectName?: string | null;
+  classId?: ServerId | null;
+  className?: string | null;
+  plannedSessions?: number | null;
+  sessions?: number | null;
+  sessionCount?: number | null;
+  unitPrice?: number | null;
+  amount?: number | null;
+  recordedAmount?: number | null;
+}
+
+export interface ServerTuitionNotice {
+  id?: ServerId;
+  studentId?: ServerId;
+  student?: {
+    id?: ServerId;
+    fullName?: string;
+    code?: string;
+    gradeLevel?: string | number | null;
+  } | null;
+  studentName?: string;
+  fullName?: string;
+  gradeLevel?: string | number | null;
+  previousBalance?: number | null;
+  totalAmount?: number | null;
+  status?: string | null;
+  classes?: Array<{
+    classId?: ServerId | null;
+    name?: string | null;
+    subjectId?: ServerId | null;
+    subjectName?: string | null;
+    sessions?: number | null;
+  }>;
+  lines?: ServerTuitionNoticeLine[];
+  items?: ServerTuitionNoticeLine[];
+}
+
+export interface ServerTuitionDebt {
+  studentId?: ServerId;
+  student?: { id?: ServerId; fullName?: string } | null;
+  fullName?: string;
+  studentName?: string;
+  debt?: number | null;
+  totalDebt?: number | null;
+  overdue?: number | null;
+  subjectId?: ServerId | null;
+  subjectName?: string | null;
+  bySubject?: Array<{
+    subjectId?: ServerId | null;
+    subjectName?: string | null;
+    debt?: number | null;
+    amount?: number | null;
+  }>;
+}
+
+export interface ServerTuitionVoucher {
+  id?: ServerId;
+  studentId?: ServerId;
+  student?: { id?: ServerId; fullName?: string } | null;
+  studentName?: string;
+  fullName?: string;
+  amount?: number | null;
+  occurredOn?: string | null;
+  paidAt?: string | null;
+  createdByName?: string | null;
+  collectorName?: string | null;
+  payerName?: string | null;
+  method?: string | null;
+  note?: string | null;
+  status?: string | null;
+}
+
+export async function fetchAcademicYears(branchId: string): Promise<ServerAcademicYear[]> {
+  try {
+    const data = await requestJson<{ items?: ServerAcademicYear[] } | ServerAcademicYear[]>(
+      '/api/branches/current/academic-years',
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data.items) ? data.items : [];
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchStudentFacets(
+  branchId: string,
+  status?: string,
+): Promise<ServerStudentFacets | null> {
+  try {
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    const query = params.toString();
+    return await requestJson<ServerStudentFacets>(
+      query ? `/api/students/facets?${query}` : '/api/students/facets',
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function fetchSubjects(branchId: string): Promise<ServerSubject[]> {
+  const data = await requestJson<{ items?: ServerSubject[] } | ServerSubject[]>('/api/subjects', {
+    headers: { 'X-Branch-Id': branchId },
+  });
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function fetchClasses(
+  branchId: string,
+  academicYearId?: ServerId | null,
+): Promise<ServerClass[]> {
+  const params = new URLSearchParams();
+  const yearKey = toIdKey(academicYearId);
+  if (yearKey) {
+    params.set('academicYearId', yearKey);
+  }
+  const query = params.toString();
+  const data = await requestJson<{ items?: ServerClass[] } | ServerClass[]>(
+    query ? `/api/classes?${query}` : '/api/classes',
+    {
+      headers: { 'X-Branch-Id': branchId },
+    },
+  );
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function fetchClassSchedules(
+  branchId: string,
+  classId: ServerId,
+): Promise<ServerClassSchedule[]> {
+  const data = await requestJson<{ items?: ServerClassSchedule[] } | ServerClassSchedule[]>(
+    `/api/classes/${encodeURIComponent(String(classId))}/schedules`,
+    {
+      headers: { 'X-Branch-Id': branchId },
+    },
+  );
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function fetchClassEnrollments(
+  branchId: string,
+  classId: ServerId,
+  status = 'current',
+): Promise<ServerClassEnrollment[]> {
+  const params = new URLSearchParams({ status });
+  const data = await requestJson<{ items?: ServerClassEnrollment[] } | ServerClassEnrollment[]>(
+    `/api/classes/${encodeURIComponent(String(classId))}/enrollments?${params.toString()}`,
+    {
+      headers: { 'X-Branch-Id': branchId },
+    },
+  );
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function fetchStudentsAllPages(
+  branchId: string,
+  gradeLevel?: string,
+): Promise<ServerStudentRecord[]> {
+  const collected: ServerStudentRecord[] = [];
+  const seenIds = new Set<string>();
+  const pageSize = 100;
+
+  for (let page = 1; page <= 50; page++) {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+    });
+    if (gradeLevel) {
+      params.set('gradeLevels', gradeLevel);
+    }
+
+    const data = await requestJson<{
+      items?: ServerStudentRecord[];
+      students?: ServerStudentRecord[];
+      total?: number;
+      totalPages?: number;
+    }>(`/api/students?${params.toString()}`, {
+      headers: { 'X-Branch-Id': branchId },
+    });
+
+    const items = Array.isArray(data.items)
+      ? data.items
+      : Array.isArray(data.students)
+        ? data.students
+        : [];
+
+    for (const item of items) {
+      const idKey = toIdKey(item?.id);
+      if (idKey && item.fullName && !seenIds.has(idKey)) {
+        seenIds.add(idKey);
+        collected.push(item);
+      }
+    }
+
+    if (items.length < pageSize) break;
+    if (typeof data.totalPages === 'number' && page >= data.totalPages) break;
+    if (typeof data.total === 'number' && collected.length >= data.total) break;
+  }
+
+  return collected;
+}
+
+export async function fetchMonthlyCalendar(
+  branchId: string,
+  from: string,
+  to: string,
+  classIds: ServerId[],
+): Promise<unknown> {
+  const params = new URLSearchParams({ from, to, view: 'summary' });
+  if (classIds.length > 0) {
+    params.set('classIds', classIds.map((id) => String(id)).join(','));
+  }
+  return requestJson<unknown>(`/api/class-sessions/calendar?${params.toString()}`, {
+    headers: { 'X-Branch-Id': branchId },
+  });
+}
+
+export async function fetchTuitionSettings(branchId: string): Promise<ServerTuitionSettings | null> {
+  try {
+    return await requestJson<ServerTuitionSettings>('/api/tuition/settings', {
+      headers: { 'X-Branch-Id': branchId },
+    });
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function fetchTuitionNotices(
+  branchId: string,
+  month: string,
+): Promise<ServerTuitionNotice[]> {
+  try {
+    const collected: ServerTuitionNotice[] = [];
+    const pageSize = 100;
+    for (let page = 1; page <= 15; page++) {
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      const data = await requestJson<{
+        items?: ServerTuitionNotice[];
+        notices?: ServerTuitionNotice[];
+        totalPages?: number;
+      }>(`/api/tuition/periods/${encodeURIComponent(month)}/notices?${params.toString()}`, {
+        headers: { 'X-Branch-Id': branchId },
+      });
+      const items = Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.notices)
+          ? data.notices
+          : [];
+      collected.push(...items);
+      if (items.length < pageSize) break;
+      if (typeof data.totalPages === 'number' && page >= data.totalPages) break;
+    }
+    return collected;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchTuitionDebts(branchId: string): Promise<ServerTuitionDebt[]> {
+  try {
+    const collected: ServerTuitionDebt[] = [];
+    const pageSize = 100;
+    for (let page = 1; page <= 15; page++) {
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      const data = await requestJson<
+        { items?: ServerTuitionDebt[]; totalPages?: number } | ServerTuitionDebt[]
+      >(`/api/tuition/debts?${params.toString()}`, {
+        headers: { 'X-Branch-Id': branchId },
+      });
+      if (Array.isArray(data)) {
+        collected.push(...data);
+        break;
+      }
+      const items = Array.isArray(data.items) ? data.items : [];
+      collected.push(...items);
+      if (items.length < pageSize) break;
+      if (typeof data.totalPages === 'number' && page >= data.totalPages) break;
+    }
+    return collected;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchTuitionVouchers(
+  branchId: string,
+  month: string,
+): Promise<ServerTuitionVoucher[]> {
+  try {
+    const collected: ServerTuitionVoucher[] = [];
+    const pageSize = 100;
+    for (let page = 1; page <= 15; page++) {
+      const params = new URLSearchParams({
+        month,
+        page: String(page),
+        pageSize: String(pageSize),
+      });
+      const data = await requestJson<
+        { items?: ServerTuitionVoucher[]; totalPages?: number } | ServerTuitionVoucher[]
+      >(`/api/tuition/vouchers?${params.toString()}`, {
+        headers: { 'X-Branch-Id': branchId },
+      });
+      if (Array.isArray(data)) {
+        collected.push(...data);
+        break;
+      }
+      const items = Array.isArray(data.items) ? data.items : [];
+      collected.push(...items);
+      if (items.length < pageSize) break;
+      if (typeof data.totalPages === 'number' && page >= data.totalPages) break;
+    }
+    return collected;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
