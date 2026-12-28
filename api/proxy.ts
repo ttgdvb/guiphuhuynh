@@ -439,6 +439,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     routePath === 'classes' ||
     routePath === 'class-sessions/calendar' ||
     routePath === 'class-sessions/not-taught' ||
+    routePath === 'class-sessions/monthly-attendance' ||
     routePath === 'tuition/settings' ||
     routePath === 'tuition/debts' ||
     routePath === 'tuition/vouchers' ||
@@ -456,7 +457,24 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
 
     const target = new URL(`${apiBaseUrl}/${routePath}`);
 
-    if (routePath === 'class-sessions/calendar') {
+    if (routePath === 'class-sessions/monthly-attendance') {
+      const classId = (parsedUrl.searchParams.get('classId') || '').trim();
+      const month = (parsedUrl.searchParams.get('month') || '').trim();
+      if (!ID_PATTERN.test(classId)) {
+        sendJson(res, 400, {
+          error: { code: 'INVALID_PARAMS', message: 'Thiếu hoặc sai mã lớp (classId).' },
+        });
+        return;
+      }
+      if (!MONTH_PATTERN.test(month)) {
+        sendJson(res, 400, {
+          error: { code: 'INVALID_MONTH', message: 'Tháng phải có định dạng YYYY-MM.' },
+        });
+        return;
+      }
+      target.searchParams.set('classId', classId);
+      target.searchParams.set('month', month);
+    } else if (routePath === 'class-sessions/calendar') {
       const from = (parsedUrl.searchParams.get('from') || '').trim();
       const to = (parsedUrl.searchParams.get('to') || '').trim();
       const view = (parsedUrl.searchParams.get('view') || 'summary').trim();

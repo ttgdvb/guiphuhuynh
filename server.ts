@@ -717,6 +717,36 @@ async function createServer(): Promise<void> {
     );
   });
 
+  app.get('/api/class-sessions/monthly-attendance', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const classId = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
+        const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+
+        if (!ID_PATTERN.test(classId)) {
+          res.status(400).json({
+            error: { code: 'INVALID_PARAMS', message: 'Thiếu hoặc sai mã lớp (classId).' },
+          });
+          return null;
+        }
+        if (!MONTH_PATTERN.test(month)) {
+          res.status(400).json({
+            error: { code: 'INVALID_MONTH', message: 'Tháng phải có định dạng YYYY-MM.' },
+          });
+          return null;
+        }
+
+        const url = new URL(`${API_BASE_URL}/class-sessions/monthly-attendance`);
+        url.searchParams.set('classId', classId);
+        url.searchParams.set('month', month);
+        return url.toString();
+      },
+      'Không thể tải dữ liệu điểm danh tháng của lớp.',
+    );
+  });
+
   app.get('/api/tuition/settings', async (req, res) => {
     await proxyBranchGet(
       req,

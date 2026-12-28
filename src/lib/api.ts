@@ -610,6 +610,66 @@ export async function fetchMonthlyCalendar(
   });
 }
 
+export interface ServerMonthlyAttendanceSession {
+  id: ServerId;
+  date: string;
+  shiftId?: ServerId | null;
+  shiftName?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  isExtra?: boolean;
+  isCatchup?: boolean;
+}
+
+export interface ServerMonthlyAttendanceMark {
+  sessionId: ServerId;
+  status: number | null;
+  note?: string | null;
+  owesSession?: boolean;
+  makeupFor?: unknown;
+  madeUpBy?: unknown;
+}
+
+export interface ServerMonthlyAttendanceStudent {
+  studentId: ServerId;
+  fullName?: string | null;
+  attendances?: ServerMonthlyAttendanceMark[];
+  unmarkedSessionIds?: ServerId[];
+}
+
+export interface ServerMonthlyAttendanceResponse {
+  sessions: ServerMonthlyAttendanceSession[];
+  students: ServerMonthlyAttendanceStudent[];
+}
+
+export async function fetchClassMonthlyAttendance(
+  branchId: string,
+  classId: ServerId,
+  month: string,
+): Promise<ServerMonthlyAttendanceResponse | null> {
+  try {
+    const params = new URLSearchParams({
+      classId: String(classId),
+      month,
+    });
+    const data = await requestJson<Partial<ServerMonthlyAttendanceResponse>>(
+      `/api/class-sessions/monthly-attendance?${params.toString()}`,
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+    return {
+      sessions: Array.isArray(data?.sessions) ? data.sessions : [],
+      students: Array.isArray(data?.students) ? data.students : [],
+    };
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export async function fetchEnrollmentCatchupSchedules(
   branchId: string,
   enrollmentId: ServerId,

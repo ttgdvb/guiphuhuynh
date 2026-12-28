@@ -81,3 +81,32 @@ export interface AccountingSyncSummary {
   serverUnitPriceDetected: number | null;
   overflowSubjects?: string[];
 }
+
+export interface SubjectAttendanceBreakdown {
+  /** Status 1 (PRESENT): đi học chính thức */
+  present: number;
+  /** Status 5 (MAKEUP): đi học bù */
+  makeup: number;
+  /** Status 6 (SUPPLEMENTARY): học tăng cường */
+  supplementary: number;
+  /** Status 3 (EXCUSED): nghỉ có phép */
+  excused: number;
+  /** Status 4 (UNREACHABLE): nghỉ không phép / KLLĐ */
+  unreachable: number;
+}
+
+export interface StudentAttendanceTally {
+  studentKey: string;
+  fullName: string;
+  bySubject: Record<AccountingSubjectKey, SubjectAttendanceBreakdown>;
+}
+
+export interface AccountingAttendanceSnapshot {
+  yearMonth: string;
+  gradeLevel: string;
+  cutoffDate: string;
+  classesScanned: number;
+  sessionsCounted: number;
+  byStudentId: Record<string, StudentAttendanceTally>;
+  byNormName: Record<string, StudentAttendanceTally>;
+}

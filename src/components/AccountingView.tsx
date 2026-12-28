@@ -2,6 +2,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import {
   AlertTriangle,
   ArrowDownUp,
+  Calculator,
+  CalendarDays,
   Check,
   CheckCircle2,
   CloudDownload,
@@ -21,6 +23,7 @@ import {
   fetchAcademicYears,
   fetchCancelledTuitionSessions,
   fetchClassEnrollments,
+  fetchClassMonthlyAttendance,
   fetchClassSchedules,
   fetchClasses,
   fetchEnrollmentCatchupSchedules,
@@ -36,6 +39,7 @@ import {
   toIdKey,
   type ServerClass,
   type ServerClassEnrollment,
+  type ServerMonthlyAttendanceResponse,
   type ServerStudentRecord,
   type ServerSubject,
 } from '../lib/api';
@@ -47,8 +51,10 @@ import {
 import {
   DEFAULT_GRADE_OPTIONS,
   SLOT_KEYS,
+  aggregateMonthlyAttendanceToDate,
   autoResolveGradeSubjectSlots,
   buildImportedStudentKey,
+  computeEffectiveAttendedCount,
   computeRowAutoTotal,
   computeSubjectAmount,
   countSessionsForEnrollmentInMonth,
@@ -93,6 +99,11 @@ import type {
   AccountingSyncSummary,
 } from '../types/accounting';
 import type { AuthUser, Branch } from '../types/report';
+import {
+  AccountingAttendancePanel,
+  buildAttendedBillingRows,
+  convertAttendedBillingToLedgerRows,
+} from './AccountingAttendancePanel';
 
 interface AccountingViewProps {
   user: AuthUser;
@@ -106,6 +117,7 @@ interface AccountingViewProps {
 }
 
 type PaymentFilter = 'all' | 'unpaid' | 'paid' | 'has_debt' | 'missing_phone';
+type AccountingTaskMode = 'schedule_ledger' | 'attended_billing';
 
 function formatShortDateFromIso(raw: string | null | undefined): string {
   if (!raw) return '';
@@ -170,9 +182,37 @@ export function AccountingView({
   >({});
   const [loadingMathRosters, setLoadingMathRosters] = useState(false);
 
+  const [accountingTask, setAccountingTask] = useState<AccountingTaskMode>('schedule_ledger');
+  const [countingAttendance, setCountingAttendance] = useState(false);
+  const [attendanceCutoffDate, setAttendanceCutoffDate] = useState<string>(() =>
+    getTodayVietnamDate(),
+  );
+  const [attendanceIncludeMakeup, setAttendanceIncludeMakeup] = useState(true);
+  const [attendanceIncludeSupplementary, setAttendanceIncludeSupplementary] = useState(false);
+  const [attendanceIncludeOldDebt, setAttendanceIncludeOldDebt] = useState(false);
+  const [attendanceOnlyWithSessions, setAttendanceOnlyWithSessions] = useState(false);
+  const [attendanceNoteOverrides, setAttendanceNoteOverrides] = useState<Record<string, string>>(
+    {},
+  );
+  const [serverPhoneMap, setServerPhoneMap] = useState<
+    Map<string, { fatherPhone: string; motherPhone: string }>
+  >(() => new Map());
+  const [rawAttendanceCache, setRawAttendanceCache] = useState<{
+    branchId: string;
+    yearMonth: string;
+    gradeLevel: string;
+    classResults: Array<{
+      classId: string;
+      subjectKey: AccountingSubjectKey;
+      data: ServerMonthlyAttendanceResponse;
+    }>;
+  } | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
   const rosterSeqRef = useRef(0);
+  const autoFetchedAttendanceKeyRef = useRef<string>('');
+  const phoneLoadedBranchRef = useRef<string>('');
 
   const selectedBranch = useMemo(
     () => branches.find((b) => b.id === selectedBranchId) ?? null,
@@ -354,6 +394,37 @@ export function AccountingView({
   useEffect(() => {
     setSelectedMathClassId('all');
   }, [selectedBranchId, gradeLevel]);
+
+  // Reset attendance cache whenever branch, month, or grade changes
+  useEffect(() => {
+    setRawAttendanceCache(null);
+    setAttendanceNoteOverrides({});
+    setAttendanceCutoffDate(getTodayVietnamDate());
+    autoFetchedAttendanceKeyRef.current = '';
+  }, [selectedBranchId, yearMonth, gradeLevel]);
+
+  // Reset server phone cache when branch changes
+  useEffect(() => {
+    setServerPhoneMap(new Map());
+    phoneLoadedBranchRef.current = '';
+  }, [selectedBranchId]);
+
+  const attendanceSnapshot = useMemo(() => {
+    if (
+      !rawAttendanceCache ||
+      rawAttendanceCache.branchId !== selectedBranchId ||
+      rawAttendanceCache.yearMonth !== yearMonth ||
+      rawAttendanceCache.gradeLevel !== gradeLevel
+    ) {
+      return null;
+    }
+    return aggregateMonthlyAttendanceToDate({
+      yearMonth: rawAttendanceCache.yearMonth,
+      gradeLevel: rawAttendanceCache.gradeLevel,
+      cutoffDate: attendanceCutoffDate,
+      classResults: rawAttendanceCache.classResults,
+    });
+  }, [rawAttendanceCache, selectedBranchId, yearMonth, gradeLevel, attendanceCutoffDate]);
 
   const mathClassesKey = useMemo(
     () => mathClassesForGrade.map((c) => toIdKey(c.id) || '').filter(Boolean).join(','),
@@ -573,9 +644,65 @@ export function AccountingView({
     return rows.filter((r) => matchesRoster(r, roster));
   }, [rows, selectedMathClassId, rosterLookup, matchesRoster]);
 
-  // Sync export data up to App header CTA (respects active Math class filter)
+  const attendedBillingRows = useMemo(() => {
+    if (!attendanceSnapshot) return [];
+    const scopedRoster =
+      selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__'
+        ? rosterLookup.byClassId.get(selectedMathClassId)
+        : undefined;
+    return buildAttendedBillingRows({
+      snapshot: attendanceSnapshot,
+      config,
+      scopedLedgerRows: classScopedRows,
+      profilesMap,
+      serverPhoneMap,
+      noteOverrides: attendanceNoteOverrides,
+      includeMakeup: attendanceIncludeMakeup,
+      includeSupplementary: attendanceIncludeSupplementary,
+      includeOldDebt: attendanceIncludeOldDebt,
+      scopedRosterStudentIds: scopedRoster?.studentIds ?? null,
+      scopedRosterNormNames: scopedRoster?.normNames ?? null,
+      isNonMathFilter: selectedMathClassId === '__non_math__',
+      allMathRosterIds: rosterLookup.all.studentIds,
+      allMathRosterNames: rosterLookup.all.normNames,
+    });
+  }, [
+    attendanceSnapshot,
+    selectedMathClassId,
+    rosterLookup,
+    config,
+    classScopedRows,
+    profilesMap,
+    serverPhoneMap,
+    attendanceNoteOverrides,
+    attendanceIncludeMakeup,
+    attendanceIncludeSupplementary,
+    attendanceIncludeOldDebt,
+  ]);
+
+  // Sync export data up to App header CTA (respects active task & Math class filter)
   const exportPayload = useMemo<AccountingExportInput | null>(() => {
-    if (!selectedBranchId || classScopedRows.length === 0) return null;
+    if (!selectedBranchId) return null;
+
+    if (accountingTask === 'attended_billing') {
+      const targetBillingRows = attendanceOnlyWithSessions
+        ? attendedBillingRows.filter((r) => r.totalAttended > 0)
+        : attendedBillingRows;
+      if (targetBillingRows.length === 0) return null;
+      return {
+        branchName: selectedBranch?.name ?? '',
+        gradeLevel,
+        yearMonth,
+        rows: convertAttendedBillingToLedgerRows(targetBillingRows, attendanceIncludeOldDebt),
+        highlightMissingPhone: config.highlightMissingPhone,
+        subjectLabels,
+        classFilterLabel: activeClassFilterLabel,
+        headingSuffix: `TÍNH THEO BUỔI ĐÃ HỌC ĐẾN ${formatDisplayDate(attendanceCutoffDate)}`,
+        filenamePrefix: 'Ke_toan_Da_hoc',
+      };
+    }
+
+    if (classScopedRows.length === 0) return null;
     return {
       branchName: selectedBranch?.name ?? '',
       gradeLevel,
@@ -587,6 +714,11 @@ export function AccountingView({
     };
   }, [
     selectedBranchId,
+    accountingTask,
+    attendanceOnlyWithSessions,
+    attendedBillingRows,
+    attendanceIncludeOldDebt,
+    attendanceCutoffDate,
     selectedBranch,
     gradeLevel,
     yearMonth,
@@ -635,6 +767,21 @@ export function AccountingView({
       const allClasses = classesRes.status === 'fulfilled' ? classesRes.value : [];
       const allStudents = studentsRes.status === 'fulfilled' ? studentsRes.value : [];
       const facets = facetsRes.status === 'fulfilled' ? facetsRes.value : null;
+
+      if (allStudents.length > 0) {
+        const nextPhones = new Map<string, { fatherPhone: string; motherPhone: string }>();
+        for (const st of allStudents) {
+          const stKey = toIdKey(st.id);
+          if (!stKey) continue;
+          const fPhone = formatPhoneClean(st.fatherPhone);
+          const mPhone = formatPhoneClean(st.motherPhone);
+          if (fPhone || mPhone) {
+            nextPhones.set(stKey, { fatherPhone: fPhone, motherPhone: mPhone });
+          }
+        }
+        setServerPhoneMap(nextPhones);
+        phoneLoadedBranchRef.current = selectedBranchId;
+      }
 
       const [settingsRes, noticesRes, debtsRes, vouchersRes, cancelledRes] = await Promise.allSettled([
         fetchTuitionSettings(selectedBranchId),
@@ -1629,6 +1776,265 @@ export function AccountingView({
     setStatusMessage('Đã tính lại cột Số tiền cho toàn bộ học sinh theo đơn giá cơ sở hiện tại.');
   };
 
+  // Count actual attended sessions up to current date directly from Việt Bắc monthly attendance registers
+  const handleCountAttendedSessions = useCallback(async () => {
+    if (!selectedBranchId || countingAttendance) return;
+    setCountingAttendance(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    try {
+      const targetGrade = normalizeGradeLevel(gradeLevel);
+
+      let classesToUse = selectedGradeClasses;
+      let subjectsToUse = branchSubjects;
+      const shouldLoadPhones = phoneLoadedBranchRef.current !== selectedBranchId;
+
+      if (classesToUse.length === 0 || subjectsToUse.length === 0 || shouldLoadPhones) {
+        const [classesRes, subjectsRes, studentsRes] = await Promise.allSettled([
+          classesToUse.length === 0
+            ? fetchActiveBranchClasses(selectedBranchId)
+            : Promise.resolve(branchActiveClasses),
+          subjectsToUse.length === 0
+            ? fetchSubjects(selectedBranchId)
+            : Promise.resolve(subjectsToUse),
+          shouldLoadPhones ? fetchStudentsAllPages(selectedBranchId) : Promise.resolve(null),
+        ]);
+        for (const res of [classesRes, subjectsRes, studentsRes]) {
+          if (
+            res.status === 'rejected' &&
+            res.reason instanceof ApiError &&
+            res.reason.status === 401
+          ) {
+            throw res.reason;
+          }
+        }
+        if (classesToUse.length === 0 && classesRes.status === 'fulfilled') {
+          setBranchActiveClasses(classesRes.value);
+          classesToUse = classesRes.value.filter(
+            (cls) => normalizeGradeLevel(cls.gradeLevel) === targetGrade,
+          );
+        }
+        if (subjectsToUse.length === 0 && subjectsRes.status === 'fulfilled') {
+          setBranchSubjects(subjectsRes.value);
+          subjectsToUse = subjectsRes.value;
+        }
+        if (shouldLoadPhones && studentsRes.status === 'fulfilled' && studentsRes.value) {
+          const nextPhones = new Map<string, { fatherPhone: string; motherPhone: string }>();
+          for (const st of studentsRes.value) {
+            const stKey = toIdKey(st.id);
+            if (!stKey) continue;
+            const fPhone = formatPhoneClean(st.fatherPhone);
+            const mPhone = formatPhoneClean(st.motherPhone);
+            if (fPhone || mPhone) {
+              nextPhones.set(stKey, { fatherPhone: fPhone, motherPhone: mPhone });
+            }
+          }
+          setServerPhoneMap(nextPhones);
+          phoneLoadedBranchRef.current = selectedBranchId;
+        }
+      }
+
+      if (classesToUse.length === 0) {
+        setErrorMessage(`Không tìm thấy lớp nào thuộc Khối ${gradeLevel} để tính buổi đã học.`);
+        return;
+      }
+
+      const subjectsMap = new Map<string, ServerSubject>();
+      for (const s of subjectsToUse) {
+        const id = toIdKey(s.id);
+        if (id) subjectsMap.set(id, s);
+      }
+
+      const { slots: effectiveSlots } = autoResolveGradeSubjectSlots({
+        gradeClasses: classesToUse,
+        subjects: subjectsToUse,
+        existingSlots: subjectSlots,
+        hasSavedLayout: hasSavedLayout || layoutDirty,
+      });
+
+      const slotsChanged = SLOT_KEYS.some(
+        (k) =>
+          effectiveSlots[k].label !== subjectSlots[k].label ||
+          effectiveSlots[k].subjectId !== subjectSlots[k].subjectId,
+      );
+      if (slotsChanged) {
+        setSubjectSlots(effectiveSlots);
+        setLayoutDirty(true);
+      }
+
+      const mappedClasses: Array<{ cls: ServerClass; classId: string; subjectKey: AccountingSubjectKey }> = [];
+      for (const cls of classesToUse) {
+        const clsKey = toIdKey(cls.id);
+        if (!clsKey) continue;
+        const subjectKey = resolveSubjectToSlot(
+          {
+            subjectId: cls.subjectId,
+            subjectName: cls.subjectName,
+            subjectCode: cls.subjectCode,
+          },
+          effectiveSlots,
+          subjectsMap,
+        );
+        if (subjectKey) {
+          mappedClasses.push({ cls, classId: clsKey, subjectKey });
+        }
+      }
+
+      if (mappedClasses.length === 0) {
+        setErrorMessage(
+          `Các lớp thuộc Khối ${gradeLevel} chưa khớp với 4 cột môn hiện tại. Hãy kiểm tra lại mục "Môn học & Đơn giá".`,
+        );
+        return;
+      }
+
+      const classResults: Array<{
+        classId: string;
+        subjectKey: AccountingSubjectKey;
+        data: ServerMonthlyAttendanceResponse;
+      }> = [];
+
+      await Promise.all(
+        mappedClasses.map(async ({ cls, classId, subjectKey }) => {
+          const data = await fetchClassMonthlyAttendance(selectedBranchId, cls.id, yearMonth);
+          if (data) {
+            classResults.push({ classId, subjectKey, data });
+          }
+        }),
+      );
+
+      const cutoff = attendanceCutoffDate || getTodayVietnamDate();
+      const snapshotPreview = aggregateMonthlyAttendanceToDate({
+        yearMonth,
+        gradeLevel,
+        cutoffDate: cutoff,
+        classResults,
+      });
+
+      setRawAttendanceCache({
+        branchId: selectedBranchId,
+        yearMonth,
+        gradeLevel,
+        classResults,
+      });
+
+      const totalStudentsFound = Object.keys(snapshotPreview.byStudentId).length;
+      setStatusMessage(
+        `Đã tổng hợp điểm danh và tính học phí đến ${formatDisplayDate(cutoff)} từ ${classResults.length} lớp (${snapshotPreview.sessionsCounted} buổi, ${totalStudentsFound} học sinh).`,
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return;
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Không thể tải dữ liệu điểm danh từ máy chủ Việt Bắc.',
+      );
+    } finally {
+      setCountingAttendance(false);
+    }
+  }, [
+    selectedBranchId,
+    countingAttendance,
+    gradeLevel,
+    selectedGradeClasses,
+    branchSubjects,
+    branchActiveClasses,
+    fetchActiveBranchClasses,
+    subjectSlots,
+    hasSavedLayout,
+    layoutDirty,
+    yearMonth,
+    attendanceCutoffDate,
+  ]);
+
+  // Automatically load attendance & calculate tuition when switching to the Attended Billing task
+  useEffect(() => {
+    if (accountingTask !== 'attended_billing') return;
+    if (!selectedBranchId || gradesLoading || countingAttendance || attendanceSnapshot) return;
+    if (selectedGradeClasses.length === 0) return;
+
+    const scopeKey = `${selectedBranchId}_${yearMonth}_${gradeLevel}`;
+    if (autoFetchedAttendanceKeyRef.current === scopeKey) return;
+    autoFetchedAttendanceKeyRef.current = scopeKey;
+    void handleCountAttendedSessions();
+  }, [
+    accountingTask,
+    selectedBranchId,
+    gradesLoading,
+    countingAttendance,
+    attendanceSnapshot,
+    selectedGradeClasses.length,
+    yearMonth,
+    gradeLevel,
+    handleCountAttendedSessions,
+  ]);
+
+  // Copy counted attended sessions & calculated amounts into the Monthly Schedule Ledger (Tab 1)
+  const handleApplyAttendedToLedger = () => {
+    if (attendedBillingRows.length === 0) return;
+
+    const itemByKey = new Map<string, (typeof attendedBillingRows)[number]>();
+    const itemByNorm = new Map<string, (typeof attendedBillingRows)[number]>();
+    for (const item of attendedBillingRows) {
+      itemByKey.set(item.studentKey, item);
+      const norm = normalizeNameKey(item.fullName);
+      if (norm) itemByNorm.set(norm, item);
+    }
+
+    const updatedKeys = new Set<string>();
+    const nextRows = rows.map((row) => {
+      const norm = normalizeNameKey(row.fullName);
+      const match = itemByKey.get(row.studentKey) ?? (norm ? itemByNorm.get(norm) : undefined);
+      if (!match) return row;
+      updatedKeys.add(match.studentKey);
+      return {
+        ...row,
+        fatherPhone: row.fatherPhone || match.fatherPhone,
+        motherPhone: row.motherPhone || match.motherPhone,
+        note: match.note,
+        mathSessions: match.counts.math,
+        mathAmount: match.amounts.math,
+        chemistrySessions: match.counts.chemistry,
+        chemistryAmount: match.amounts.chemistry,
+        physicsSessions: match.counts.physics,
+        physicsAmount: match.amounts.physics,
+        englishSessions: match.counts.english,
+        englishAmount: match.amounts.english,
+      };
+    });
+
+    let addedCount = 0;
+    for (const item of attendedBillingRows) {
+      if (updatedKeys.has(item.studentKey)) continue;
+      const blank = createBlankLedgerRow(
+        item.studentKey,
+        nextRows.length + 1,
+        item.fullName,
+        'server',
+      );
+      blank.fatherPhone = item.fatherPhone;
+      blank.motherPhone = item.motherPhone;
+      blank.note = item.note;
+      blank.mathSessions = item.counts.math;
+      blank.mathAmount = item.amounts.math;
+      blank.chemistrySessions = item.counts.chemistry;
+      blank.chemistryAmount = item.amounts.chemistry;
+      blank.physicsSessions = item.counts.physics;
+      blank.physicsAmount = item.amounts.physics;
+      blank.englishSessions = item.counts.english;
+      blank.englishAmount = item.amounts.english;
+      nextRows.push(blank);
+      addedCount += 1;
+    }
+
+    setRows(sortLedgerRowsByName(nextRows));
+    setHasUnsavedChanges(true);
+    setAccountingTask('schedule_ledger');
+    setStatusMessage(
+      `Đã chuyển số buổi đã học và tiền học phí tính đến ${formatDisplayDate(attendanceCutoffDate)} sang Sổ theo lịch tháng cho ${attendedBillingRows.length} học sinh${addedCount > 0 ? ` (thêm mới ${addedCount} HS)` : ''}.`,
+    );
+  };
+
   // Save full monthly ledger + grade subject layout + reusable student profiles to Firebase
   const handleSaveLedger = async () => {
     if (!selectedBranchId || savingLedger) return;
@@ -1861,6 +2267,50 @@ export function AccountingView({
     <div className="flex-1 flex flex-col gap-4 min-w-0">
       {/* Control Header */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
+        {/* Accounting Task Mode Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div
+            role="tablist"
+            aria-label="Chọn tác vụ kế toán"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={accountingTask === 'schedule_ledger'}
+              onClick={() => setAccountingTask('schedule_ledger')}
+              className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                accountingTask === 'schedule_ledger'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" />
+              Sổ theo lịch tháng (TKB)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={accountingTask === 'attended_billing'}
+              onClick={() => setAccountingTask('attended_billing')}
+              className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                accountingTask === 'attended_billing'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" aria-hidden="true" />
+              Tính tiền theo buổi đã học
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500">
+            {accountingTask === 'schedule_ledger'
+              ? 'Lập sổ học phí cả tháng dựa trên thời khóa biểu của các lớp và lưu trữ lên Firebase.'
+              : 'Đếm số buổi thực tế học sinh đã đi học từ điểm danh máy chủ đến ngày chọn và tính học phí tương ứng.'}
+          </p>
+        </div>
+
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-3">
             {/* Branch selector */}
@@ -1993,82 +2443,86 @@ export function AccountingView({
             </button>
           </div>
 
-          {/* Primary actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleSyncFromServer()}
-              disabled={!selectedBranchId || syncingServer}
-              title="Trích xuất danh sách học sinh, SĐT Bố/Mẹ, môn học, số buổi theo lịch tháng và công nợ từ máy chủ Việt Bắc"
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-teal-600 bg-teal-50 px-3 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
-              {syncingServer ? 'Đang lấy dữ liệu...' : 'Lấy từ máy chủ Việt Bắc'}
-            </button>
+          {/* Primary actions for Monthly Schedule Ledger */}
+          {accountingTask === 'schedule_ledger' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSyncFromServer()}
+                disabled={!selectedBranchId || syncingServer}
+                title="Trích xuất danh sách học sinh, SĐT Bố/Mẹ, môn học, số buổi theo lịch tháng và công nợ từ máy chủ Việt Bắc"
+                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-teal-600 bg-teal-50 px-3 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                {syncingServer ? 'Đang lấy dữ liệu...' : 'Lấy từ máy chủ Việt Bắc'}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => void handleCarryOverPrevMonth()}
-              disabled={!selectedBranchId || carryingOver}
-              title="Tải lại danh sách học sinh, SĐT, ghi chú và tự chuyển học phí chưa đóng tháng trước sang Nợ cũ"
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <History className="w-3.5 h-3.5" aria-hidden="true" />
-              {carryingOver ? 'Đang chuyển...' : 'Chuyển nợ tháng trước'}
-            </button>
+              <button
+                type="button"
+                onClick={() => void handleCarryOverPrevMonth()}
+                disabled={!selectedBranchId || carryingOver}
+                title="Tải lại danh sách học sinh, SĐT, ghi chú và tự chuyển học phí chưa đóng tháng trước sang Nợ cũ"
+                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <History className="w-3.5 h-3.5" aria-hidden="true" />
+                {carryingOver ? 'Đang chuyển...' : 'Chuyển nợ tháng trước'}
+              </button>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx"
-              onChange={(e) => void handleExcelFileSelected(e)}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={!selectedBranchId || importingExcel}
-              title="Nhập danh sách học sinh, SĐT Bố/Mẹ, nợ cũ hoặc sổ kế toán từ file Excel (.xlsx) bên ngoài"
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              {importingExcel ? 'Đang nhập...' : 'Nhập Excel'}
-            </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx"
+                onChange={(e) => void handleExcelFileSelected(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={!selectedBranchId || importingExcel}
+                title="Nhập danh sách học sinh, SĐT Bố/Mẹ, nợ cũ hoặc sổ kế toán từ file Excel (.xlsx) bên ngoài"
+                className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                {importingExcel ? 'Đang nhập...' : 'Nhập Excel'}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => void handleSaveLedger()}
-              disabled={!selectedBranchId || savingLedger || (rows.length === 0 && removedKeys.length === 0)}
-              className={`h-9 inline-flex items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                hasUnsavedChanges
-                  ? 'bg-amber-600 text-white hover:bg-amber-700'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
-              }`}
-            >
-              <Save className="w-3.5 h-3.5" aria-hidden="true" />
-              {savingLedger
-                ? 'Đang lưu...'
-                : hasUnsavedChanges
-                  ? 'Lưu sổ lên Firebase*'
-                  : 'Lưu sổ lên Firebase'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (onRequestExport) {
-                  onRequestExport();
-                } else {
-                  void handleDirectExportExcel();
+              <button
+                type="button"
+                onClick={() => void handleSaveLedger()}
+                disabled={
+                  !selectedBranchId || savingLedger || (rows.length === 0 && removedKeys.length === 0)
                 }
-              }}
-              disabled={!exportPayload || exporting}
-              className="h-9 inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              {exporting ? 'Đang tạo Excel...' : 'Xuất Excel kế toán'}
-            </button>
-          </div>
+                className={`h-9 inline-flex items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                  hasUnsavedChanges
+                    ? 'bg-amber-600 text-white hover:bg-amber-700'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                }`}
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                {savingLedger
+                  ? 'Đang lưu...'
+                  : hasUnsavedChanges
+                    ? 'Lưu sổ lên Firebase*'
+                    : 'Lưu sổ lên Firebase'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (onRequestExport) {
+                    onRequestExport();
+                  } else {
+                    void handleDirectExportExcel();
+                  }
+                }}
+                disabled={!exportPayload || exporting}
+                className="h-9 inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {exporting ? 'Đang tạo Excel...' : 'Xuất Excel kế toán'}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Active classes of selected grade: clickable Math (root) classes + supplementary subject classes */}
@@ -2365,108 +2819,148 @@ export function AccountingView({
           </div>
         )}
 
-        {/* Filter & Summary Row */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[210px]">
-              <Search
-                className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm tên HS, SĐT, ghi chú..."
-                className="w-full h-8 pl-8 pr-7 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Xóa tìm kiếm"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+        {/* Filter & Summary Row (Monthly Schedule Ledger only) */}
+        {accountingTask === 'schedule_ledger' && (
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[210px]">
+                <Search
+                  className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm tên HS, SĐT, ghi chú..."
+                  className="w-full h-8 pl-8 pr-7 rounded-lg border border-slate-300 bg-slate-50/50 text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xóa tìm kiếm"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value as PaymentFilter)}
+                aria-label="Lọc trạng thái thu học phí"
+                className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              >
+                <option value="all">Tất cả ({classScopedRows.length} HS)</option>
+                <option value="unpaid">Chưa thu ({classScopedRows.length - totals.paidCount})</option>
+                <option value="paid">Đã thu ({totals.paidCount})</option>
+                <option value="has_debt">Có nợ cũ</option>
+                <option value="missing_phone">Thiếu cả 2 SĐT</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={handleAddStudentRow}
+                disabled={!selectedBranchId}
+                className="h-8 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                Thêm dòng
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSortByName}
+                disabled={rows.length < 2}
+                className="h-8 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              >
+                <ArrowDownUp className="w-3.5 h-3.5" aria-hidden="true" />
+                Xếp tên A-Z
+              </button>
             </div>
 
-            <select
-              value={paymentFilter}
-              onChange={(e) => setPaymentFilter(e.target.value as PaymentFilter)}
-              aria-label="Lọc trạng thái thu học phí"
-              className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-            >
-              <option value="all">Tất cả ({classScopedRows.length} HS)</option>
-              <option value="unpaid">Chưa thu ({classScopedRows.length - totals.paidCount})</option>
-              <option value="paid">Đã thu ({totals.paidCount})</option>
-              <option value="has_debt">Có nợ cũ</option>
-              <option value="missing_phone">Thiếu cả 2 SĐT</option>
-            </select>
-
-            <button
-              type="button"
-              onClick={handleAddStudentRow}
-              disabled={!selectedBranchId}
-              className="h-8 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-            >
-              <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-              Thêm dòng
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSortByName}
-              disabled={rows.length < 2}
-              className="h-8 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-            >
-              <ArrowDownUp className="w-3.5 h-3.5" aria-hidden="true" />
-              Xếp tên A-Z
-            </button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-tabular text-slate-600">
+              {activeClassFilterLabel && (
+                <>
+                  <span className="font-sans font-semibold text-teal-800">
+                    Lớp gốc: {activeClassFilterLabel}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>
+                Tổng phải thu:{' '}
+                <strong className="text-slate-900">{formatNumberDisplay(totals.totalDue) || '0'}k</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Đã thu:{' '}
+                <strong className="text-teal-700">
+                  {formatNumberDisplay(totals.totalCollected) || '0'}k
+                </strong>{' '}
+                ({totals.paidCount}/{classScopedRows.length})
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Còn lại:{' '}
+                <strong className={totals.remaining > 0 ? 'text-red-700' : 'text-slate-900'}>
+                  {formatNumberDisplay(totals.remaining) || '0'}k
+                </strong>
+              </span>
+              {syncSummary && syncSummary.serverUnitPriceDetected && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-slate-500">
+                    Giá máy chủ: {syncSummary.serverUnitPriceDetected}k/buổi
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-tabular text-slate-600">
-            {activeClassFilterLabel && (
-              <>
-                <span className="font-sans font-semibold text-teal-800">
-                  Lớp gốc: {activeClassFilterLabel}
-                </span>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
-            <span>
-              Tổng phải thu:{' '}
-              <strong className="text-slate-900">{formatNumberDisplay(totals.totalDue) || '0'}k</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Đã thu:{' '}
-              <strong className="text-teal-700">
-                {formatNumberDisplay(totals.totalCollected) || '0'}k
-              </strong>{' '}
-              ({totals.paidCount}/{classScopedRows.length})
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Còn lại:{' '}
-              <strong className={totals.remaining > 0 ? 'text-red-700' : 'text-slate-900'}>
-                {formatNumberDisplay(totals.remaining) || '0'}k
-              </strong>
-            </span>
-            {syncSummary && syncSummary.serverUnitPriceDetected && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-slate-500">
-                  Giá máy chủ: {syncSummary.serverUnitPriceDetected}k/buổi
-                </span>
-              </>
-            )}
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* Main Spreadsheet Table matching the PDF template */}
+      {/* Task 2: Dedicated Attended-Sessions Tuition Billing Workspace */}
+      {accountingTask === 'attended_billing' ? (
+        <AccountingAttendancePanel
+          branchSelected={Boolean(selectedBranchId)}
+          branchName={selectedBranch?.name ?? ''}
+          gradeLevel={gradeLevel}
+          yearMonth={yearMonth}
+          classFilterLabel={activeClassFilterLabel}
+          subjectLabels={subjectLabels}
+          config={config}
+          snapshot={attendanceSnapshot}
+          billingRows={attendedBillingRows}
+          cutoffDate={attendanceCutoffDate}
+          onCutoffDateChange={setAttendanceCutoffDate}
+          includeMakeup={attendanceIncludeMakeup}
+          onIncludeMakeupChange={setAttendanceIncludeMakeup}
+          includeSupplementary={attendanceIncludeSupplementary}
+          onIncludeSupplementaryChange={setAttendanceIncludeSupplementary}
+          includeOldDebt={attendanceIncludeOldDebt}
+          onIncludeOldDebtChange={setAttendanceIncludeOldDebt}
+          onlyWithAttendance={attendanceOnlyWithSessions}
+          onOnlyWithAttendanceChange={setAttendanceOnlyWithSessions}
+          onNoteOverrideChange={(studentKey, nextNote) =>
+            setAttendanceNoteOverrides((prev) => ({ ...prev, [studentKey]: nextNote }))
+          }
+          loading={countingAttendance}
+          onRefresh={() => void handleCountAttendedSessions()}
+          onExportLedgerTemplate={() => {
+            if (onRequestExport) {
+              onRequestExport();
+            } else {
+              void handleDirectExportExcel();
+            }
+          }}
+          exportingTemplate={exporting}
+          onApplyToScheduleLedger={handleApplyAttendedToLedger}
+        />
+      ) : (
+      /* Task 1: Main Monthly Schedule Spreadsheet matching the PDF template */
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex-1 flex flex-col">
         {!selectedBranchId ? (
           <div className="py-16 px-6 text-center text-sm text-slate-500">
@@ -2836,7 +3330,21 @@ export function AccountingView({
                                 debtField: 'englishOldDebt',
                               },
                             ] as const
-                          ).map((sub) => (
+                          ).map((sub) => {
+                            const studentTally = attendanceSnapshot
+                              ? attendanceSnapshot.byStudentId[row.studentKey] ??
+                                attendanceSnapshot.byNormName[normalizeNameKey(row.fullName)]
+                              : undefined;
+                            const subBreakdown = studentTally?.bySubject[sub.key];
+                            const attendedCount = computeEffectiveAttendedCount(subBreakdown, {
+                              includeMakeup: attendanceIncludeMakeup,
+                              includeSupplementary: attendanceIncludeSupplementary,
+                            });
+                            const showAttendedHint =
+                              Boolean(attendanceSnapshot) &&
+                              (attendedCount > 0 || sub.sessions > 0);
+
+                            return (
                             <Fragment key={sub.key}>
                               <td
                                 rowSpan={2}
@@ -2852,8 +3360,16 @@ export function AccountingView({
                                     handleSessionInputChange(row.studentKey, sub.key, e.target.value)
                                   }
                                   aria-label={`Số buổi ${sub.key} của ${row.fullName}`}
-                                  className="w-full h-8 px-1 rounded bg-transparent text-center font-mono-tabular text-[12px] text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                  className="w-full h-7 px-1 rounded bg-transparent text-center font-mono-tabular text-[12px] text-slate-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
                                 />
+                                {showAttendedHint && (
+                                  <div
+                                    title={`Điểm danh đến ${formatDisplayDate(attendanceCutoffDate)}: Đi học ${subBreakdown?.present ?? 0}, Bù ${subBreakdown?.makeup ?? 0}, Tăng cường ${subBreakdown?.supplementary ?? 0}, Nghỉ P ${subBreakdown?.excused ?? 0}, Nghỉ K ${subBreakdown?.unreachable ?? 0}`}
+                                    className="text-[10px] leading-tight text-center font-sans font-medium text-teal-700"
+                                  >
+                                    Đã học: {attendedCount}
+                                  </div>
+                                )}
                               </td>
                               <td
                                 rowSpan={2}
@@ -2895,7 +3411,8 @@ export function AccountingView({
                                 />
                               </td>
                             </Fragment>
-                          ))}
+                            );
+                          })}
 
                           {/* Total Số tiền */}
                           <td
@@ -3080,6 +3597,7 @@ export function AccountingView({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

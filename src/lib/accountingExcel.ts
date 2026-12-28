@@ -64,6 +64,10 @@ export interface AccountingExportInput {
   highlightMissingPhone: boolean;
   subjectLabels?: AccountingSubjectLabels;
   classFilterLabel?: string;
+  /** Optional suffix displayed on E1 (e.g. "TÍNH THEO BUỔI ĐÃ HỌC ĐẾN 15/04/2026") */
+  headingSuffix?: string;
+  /** Optional filename prefix (defaults to "Ke_toan") */
+  filenamePrefix?: string;
 }
 
 /**
@@ -136,7 +140,9 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   ws.mergeCells('P4:P5');
 
   ws.getCell('A1').value = formatAccountingListHeading(input.gradeLevel, input.classFilterLabel);
-  ws.getCell('E1').value = monthHeading;
+  ws.getCell('E1').value = input.headingSuffix
+    ? `${monthHeading} — ${input.headingSuffix}`
+    : monthHeading;
   ws.getCell('E2').value = 'Môn';
   ws.getCell('Q2').value = 'Đơn vị tính: Nghìn đồng';
 
@@ -384,9 +390,10 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
   const safeGrade = sanitizeSegment(input.gradeLevel) || 'Lop';
   const safeClass = input.classFilterLabel ? sanitizeSegment(input.classFilterLabel) : '';
+  const prefix = input.filenamePrefix ? sanitizeSegment(input.filenamePrefix) : 'Ke_toan';
   const filename = safeClass
-    ? `Ke_toan_${safeClass}_${safeBranch}_${input.yearMonth}.xlsx`
-    : `Ke_toan_Lop_${safeGrade}_${safeBranch}_${input.yearMonth}.xlsx`;
+    ? `${prefix}_${safeClass}_${safeBranch}_${input.yearMonth}.xlsx`
+    : `${prefix}_Lop_${safeGrade}_${safeBranch}_${input.yearMonth}.xlsx`;
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
@@ -663,4 +670,351 @@ export async function importAccountingFromExcel(
   }
 
   return { rows: importedRows };
+}
+
+export interface AttendedSessionsExportRow {
+  fullName: string;
+  fatherPhone: string;
+  motherPhone: string;
+  mathAttended: number;
+  mathAmount: number;
+  mathScheduled: number;
+  chemistryAttended: number;
+  chemistryAmount: number;
+  chemistryScheduled: number;
+  physicsAttended: number;
+  physicsAmount: number;
+  physicsScheduled: number;
+  englishAttended: number;
+  englishAmount: number;
+  englishScheduled: number;
+  totalAttended: number;
+  totalAttendedAmount: number;
+  totalOldDebt: number;
+  grandTotal: number;
+  totalExcused: number;
+  totalUnreachable: number;
+  totalSupplementary: number;
+  note: string;
+  detailNote: string;
+}
+
+export async function exportAttendedSessionsToExcel(input: {
+  branchName: string;
+  gradeLevel: string;
+  yearMonth: string;
+  cutoffDateDisplay: string;
+  classFilterLabel?: string;
+  subjectLabels: AccountingSubjectLabels;
+  unitPrices: {
+    math: number;
+    chemistry: number;
+    physics: number;
+    english: number;
+  };
+  includeMakeup: boolean;
+  includeSupplementary: boolean;
+  includeOldDebt: boolean;
+  rows: AttendedSessionsExportRow[];
+}): Promise<string> {
+  if (input.rows.length === 0) {
+    throw new Error('Chưa có dữ liệu điểm danh học sinh để xuất Excel.');
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Trung tâm giáo dục Việt Bắc';
+  workbook.created = new Date();
+
+  const sheetTitle = sanitizeSheetName(
+    input.classFilterLabel
+      ? `Tinh_tien ${input.classFilterLabel}`
+      : `Tinh_tien Khoi ${input.gradeLevel}`,
+  );
+  const ws = workbook.addWorksheet(sheetTitle, {
+    views: [{ showGridLines: true, state: 'frozen', xSplit: 2, ySplit: 5 }],
+    pageSetup: {
+      orientation: 'landscape',
+      paperSize: 9,
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      printTitlesRow: '1:5',
+    },
+  });
+
+  const lastColLetter = input.includeOldDebt ? 'T' : 'R';
+  const totalCols = input.includeOldDebt ? 20 : 18;
+
+  ws.mergeCells(`A1:${lastColLetter}1`);
+  ws.getCell('A1').value = `${formatAccountingListHeading(input.gradeLevel, input.classFilterLabel)} — TÍNH HỌC PHÍ THEO SỐ BUỔI ĐÃ HỌC ĐẾN ${input.cutoffDateDisplay}`;
+  ws.getCell('A1').font = { name: FONT_NAME, size: 13, bold: true, color: { argb: 'FF0F172A' } };
+  ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+  ws.getRow(1).height = 26;
+
+  const modes = ['Đi học chính (Đ)'];
+  if (input.includeMakeup) modes.push('Học bù (B)');
+  if (input.includeSupplementary) modes.push('Tăng cường (TC)');
+  if (input.includeOldDebt) modes.push('Cộng nợ cũ');
+
+  ws.mergeCells(`A2:${lastColLetter}2`);
+  ws.getCell('A2').value = `${formatMonthHeading(input.yearMonth)} · Cơ sở: ${input.branchName || '—'} · Quy tắc: ${modes.join(' + ')} · Đơn vị tính: Nghìn đồng`;
+  ws.getCell('A2').font = { name: FONT_NAME, size: 10, italic: true, color: { argb: 'FF475569' } };
+  ws.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
+  ws.getRow(2).height = 20;
+
+  ws.getRow(3).height = 6;
+
+  // Row 4 & 5: Grouped headers
+  ws.mergeCells('A4:A5');
+  ws.mergeCells('B4:B5');
+  ws.mergeCells('C4:C5');
+  ws.mergeCells('D4:E4');
+  ws.mergeCells('F4:G4');
+  ws.mergeCells('H4:I4');
+  ws.mergeCells('J4:K4');
+  ws.mergeCells('L4:L5');
+  ws.mergeCells('M4:M5');
+
+  ws.getCell('A4').value = 'STT';
+  ws.getCell('B4').value = 'Họ tên học sinh';
+  ws.getCell('C4').value = 'SĐT Bố / Mẹ';
+  ws.getCell('D4').value = `${input.subjectLabels.math} (${input.unitPrices.math}k/b)`;
+  ws.getCell('F4').value = `${input.subjectLabels.chemistry} (${input.unitPrices.chemistry}k/b)`;
+  ws.getCell('H4').value = `${input.subjectLabels.physics} (${input.unitPrices.physics}k/b)`;
+  ws.getCell('J4').value = `${input.subjectLabels.english} (${input.unitPrices.english}k/b)`;
+  ws.getCell('L4').value = 'Tổng buổi';
+  ws.getCell('M4').value = 'Tiền đã học';
+
+  const pairCols = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'];
+  for (let i = 0; i < pairCols.length; i += 2) {
+    ws.getCell(`${pairCols[i]}5`).value = 'Buổi';
+    ws.getCell(`${pairCols[i + 1]}5`).value = 'Số tiền';
+  }
+
+  let colOffset = 14; // N = 14
+  if (input.includeOldDebt) {
+    ws.mergeCells('N4:N5');
+    ws.mergeCells('O4:O5');
+    ws.getCell('N4').value = 'Nợ cũ';
+    ws.getCell('O4').value = 'Tổng phải thu';
+    colOffset = 16; // P = 16
+  }
+
+  const tailHeaders = ['Nghỉ P', 'Nghỉ K', 'Tăng cường', 'Ghi chú / %', 'Chi tiết điểm danh'];
+  tailHeaders.forEach((label, idx) => {
+    const colNum = colOffset + idx;
+    ws.mergeCells(4, colNum, 5, colNum);
+    ws.getCell(4, colNum).value = label;
+  });
+
+  ws.getRow(4).height = 22;
+  ws.getRow(5).height = 20;
+  for (let r = 4; r <= 5; r++) {
+    for (let c = 1; c <= totalCols; c++) {
+      const cell = ws.getCell(r, c);
+      cell.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = FULL_BORDERS;
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: {
+          argb:
+            c === 13 || (input.includeOldDebt && c === 15)
+              ? 'FFCCFBF1'
+              : input.includeOldDebt && c === 14
+                ? 'FFECECE2'
+                : 'FFE2E8F0',
+        },
+      };
+    }
+  }
+
+  const numFmt = '#,##0;-#,##0;""';
+  const sessionFmt = '#,##0.#;-#,##0.#;""';
+
+  input.rows.forEach((row, idx) => {
+    const rowNum = 6 + idx;
+    const r = ws.getRow(rowNum);
+    r.height = 22;
+    const phoneDisplay = [
+      row.fatherPhone ? `B: ${row.fatherPhone}` : '',
+      row.motherPhone ? `M: ${row.motherPhone}` : '',
+    ]
+      .filter(Boolean)
+      .join(' / ');
+
+    const baseValues: Array<string | number | null | ExcelJS.CellFormulaValue> = [
+      idx + 1,
+      row.fullName,
+      phoneDisplay,
+      row.mathAttended || null,
+      row.mathAmount || null,
+      row.chemistryAttended || null,
+      row.chemistryAmount || null,
+      row.physicsAttended || null,
+      row.physicsAmount || null,
+      row.englishAttended || null,
+      row.englishAmount || null,
+      {
+        formula: `SUM(D${rowNum},F${rowNum},H${rowNum},J${rowNum})`,
+        result: row.totalAttended,
+      },
+      {
+        formula: `SUM(E${rowNum},G${rowNum},I${rowNum},K${rowNum})`,
+        result: row.totalAttendedAmount,
+      },
+    ];
+
+    if (input.includeOldDebt) {
+      baseValues.push(
+        row.totalOldDebt || null,
+        {
+          formula: `M${rowNum}+N${rowNum}`,
+          result: row.grandTotal,
+        },
+      );
+    }
+
+    baseValues.push(
+      row.totalExcused || null,
+      row.totalUnreachable || null,
+      row.totalSupplementary || null,
+      row.note || '',
+      row.detailNote || '',
+    );
+
+    baseValues.forEach((val, cIdx) => {
+      const colNum = cIdx + 1;
+      const cell = r.getCell(colNum);
+      cell.value = val;
+      const isMoneyCol =
+        colNum === 5 ||
+        colNum === 7 ||
+        colNum === 9 ||
+        colNum === 11 ||
+        colNum === 13 ||
+        (input.includeOldDebt && (colNum === 14 || colNum === 15));
+      const isSessionCol =
+        colNum === 4 || colNum === 6 || colNum === 8 || colNum === 10 || colNum === 12;
+
+      if (isMoneyCol) cell.numFmt = numFmt;
+      if (isSessionCol) cell.numFmt = sessionFmt;
+
+      cell.font = {
+        name: FONT_NAME,
+        size: 10,
+        bold: colNum === 13 || (input.includeOldDebt && colNum === 15),
+        color: { argb: 'FF0F172A' },
+      };
+      cell.alignment = {
+        horizontal:
+          colNum === 2 || colNum === 3 || colNum === totalCols ? 'left' : 'center',
+        vertical: 'middle',
+        wrapText: colNum === 2 || colNum === 3 || colNum === totalCols,
+      };
+      cell.border = FULL_BORDERS;
+      if (input.includeOldDebt && colNum === 14) {
+        cell.fill = OLD_DEBT_FILL;
+      }
+    });
+  });
+
+  const totalRowNum = 6 + input.rows.length;
+  const lastRowNum = totalRowNum - 1;
+  const totalRow = ws.getRow(totalRowNum);
+  totalRow.height = 24;
+  ws.mergeCells(`A${totalRowNum}:C${totalRowNum}`);
+  totalRow.getCell(1).value = `TỔNG CỘNG (${input.rows.length} học sinh)`;
+
+  const sumColIndices = input.includeOldDebt
+    ? [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+    : [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+  for (const colNum of sumColIndices) {
+    const colLetter = ws.getColumn(colNum).letter;
+    const cell = totalRow.getCell(colNum);
+    cell.value = { formula: `SUM(${colLetter}6:${colLetter}${lastRowNum})` };
+    const isMoneyCol =
+      colNum === 5 ||
+      colNum === 7 ||
+      colNum === 9 ||
+      colNum === 11 ||
+      colNum === 13 ||
+      (input.includeOldDebt && (colNum === 14 || colNum === 15));
+    cell.numFmt = isMoneyCol ? numFmt : sessionFmt;
+  }
+
+  for (let c = 1; c <= totalCols; c++) {
+    const cell = totalRow.getCell(c);
+    cell.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: 'FF0F172A' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = FULL_BORDERS;
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  }
+
+  ws.columns = input.includeOldDebt
+    ? [
+        { width: 5.5 }, // A: STT
+        { width: 24 }, // B: Họ tên
+        { width: 22 }, // C: SĐT
+        { width: 7.5 }, // D: Toán buổi
+        { width: 10 }, // E: Toán tiền
+        { width: 7.5 }, // F: Hóa buổi
+        { width: 10 }, // G: Hóa tiền
+        { width: 7.5 }, // H: Lý buổi
+        { width: 10 }, // I: Lý tiền
+        { width: 7.5 }, // J: Anh buổi
+        { width: 10 }, // K: Anh tiền
+        { width: 9.5 }, // L: Tổng buổi
+        { width: 12 }, // M: Tiền đã học
+        { width: 10 }, // N: Nợ cũ
+        { width: 13 }, // O: Tổng phải thu
+        { width: 8 }, // P: Nghỉ P
+        { width: 8 }, // Q: Nghỉ K
+        { width: 10 }, // R: Tăng cường
+        { width: 12 }, // S: Ghi chú
+        { width: 28 }, // T: Chi tiết điểm danh
+      ]
+    : [
+        { width: 5.5 }, // A: STT
+        { width: 24 }, // B: Họ tên
+        { width: 22 }, // C: SĐT
+        { width: 7.5 }, // D: Toán buổi
+        { width: 10 }, // E: Toán tiền
+        { width: 7.5 }, // F: Hóa buổi
+        { width: 10 }, // G: Hóa tiền
+        { width: 7.5 }, // H: Lý buổi
+        { width: 10 }, // I: Lý tiền
+        { width: 7.5 }, // J: Anh buổi
+        { width: 10 }, // K: Anh tiền
+        { width: 9.5 }, // L: Tổng buổi
+        { width: 12 }, // M: Tiền đã học
+        { width: 8 }, // N: Nghỉ P
+        { width: 8 }, // O: Nghỉ K
+        { width: 10 }, // P: Tăng cường
+        { width: 12 }, // Q: Ghi chú
+        { width: 28 }, // R: Chi tiết điểm danh
+      ];
+
+  const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
+  const safeScope = input.classFilterLabel
+    ? sanitizeSegment(input.classFilterLabel)
+    : `Khoi_${sanitizeSegment(input.gradeLevel) || 'Lop'}`;
+  const filename = `Tinh_tien_Buoi_da_hoc_${safeScope}_${safeBranch}_${input.yearMonth}.xlsx`;
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return filename;
 }

@@ -1,9 +1,12 @@
 import type {
+  AccountingAttendanceSnapshot,
   AccountingBranchConfig,
   AccountingLedgerRow,
   AccountingSubjectKey,
   AccountingSubjectLabels,
   AccountingSubjectSlots,
+  StudentAttendanceTally,
+  SubjectAttendanceBreakdown,
 } from '../types/accounting';
 import {
   toIdKey,
@@ -12,6 +15,7 @@ import {
   type ServerClassSchedule,
   type ServerExcludedSession,
   type ServerId,
+  type ServerMonthlyAttendanceResponse,
   type ServerSubject,
   type ServerTuitionSettings,
 } from './api';
@@ -920,4 +924,143 @@ export function sortLedgerRowsByName(rows: AccountingLedgerRow[]): AccountingLed
   return [...rows]
     .sort((a, b) => getLastNameKey(a.fullName).localeCompare(getLastNameKey(b.fullName), 'vi'))
     .map((row, idx) => ({ ...row, sortOrder: idx + 1 }));
+}
+
+export function createEmptyAttendanceBreakdown(): SubjectAttendanceBreakdown {
+  return {
+    present: 0,
+    makeup: 0,
+    supplementary: 0,
+    excused: 0,
+    unreachable: 0,
+  };
+}
+
+export function createEmptyStudentAttendanceTally(
+  studentKey: string,
+  fullName: string,
+): StudentAttendanceTally {
+  return {
+    studentKey,
+    fullName,
+    bySubject: {
+      math: createEmptyAttendanceBreakdown(),
+      chemistry: createEmptyAttendanceBreakdown(),
+      physics: createEmptyAttendanceBreakdown(),
+      english: createEmptyAttendanceBreakdown(),
+    },
+  };
+}
+
+export function computeEffectiveAttendedCount(
+  breakdown: SubjectAttendanceBreakdown | undefined,
+  options: { includeMakeup: boolean; includeSupplementary: boolean },
+): number {
+  if (!breakdown) return 0;
+  return (
+    breakdown.present +
+    (options.includeMakeup ? breakdown.makeup : 0) +
+    (options.includeSupplementary ? breakdown.supplementary : 0)
+  );
+}
+
+/**
+ * Aggregates server monthly attendance registers across classes of a grade,
+ * counting only sessions whose date is within `yearMonth` and `<= cutoffDate`.
+ */
+export function aggregateMonthlyAttendanceToDate(params: {
+  yearMonth: string;
+  gradeLevel: string;
+  cutoffDate: string;
+  classResults: Array<{
+    classId: string;
+    subjectKey: AccountingSubjectKey;
+    data: ServerMonthlyAttendanceResponse;
+  }>;
+}): AccountingAttendanceSnapshot {
+  const { from, to } = getMonthDateBounds(params.yearMonth);
+  const cutoff = toIsoDatePrefix(params.cutoffDate) || getTodayVietnamDate();
+  const effectiveTo = cutoff < to ? cutoff : to;
+
+  const byStudentId: Record<string, StudentAttendanceTally> = {};
+  const byNormName: Record<string, StudentAttendanceTally> = {};
+  const seenMarks = new Set<string>();
+  const countedSessions = new Set<string>();
+
+  for (const item of params.classResults) {
+    const sessionDateById = new Map<string, string>();
+    for (const sess of item.data.sessions || []) {
+      const sKey = toIdKey(sess?.id);
+      const sDate = toIsoDatePrefix(sess?.date);
+      if (!sKey || !sDate) continue;
+      sessionDateById.set(sKey, sDate);
+      if (sDate >= from && sDate <= effectiveTo) {
+        countedSessions.add(`${item.classId}|${sKey}`);
+      }
+    }
+
+    for (const st of item.data.students || []) {
+      const studentKey = toIdKey(st?.studentId);
+      if (!studentKey) continue;
+      const fullName = (st.fullName || '').trim();
+
+      let tally = byStudentId[studentKey];
+      if (!tally) {
+        tally = createEmptyStudentAttendanceTally(studentKey, fullName);
+        byStudentId[studentKey] = tally;
+      } else if (!tally.fullName && fullName) {
+        tally.fullName = fullName;
+      }
+
+      if (tally.fullName) {
+        const norm = normalizeNameKey(tally.fullName);
+        if (norm && !byNormName[norm]) {
+          byNormName[norm] = tally;
+        }
+      }
+
+      const bucket = tally.bySubject[item.subjectKey];
+      for (const mark of st.attendances || []) {
+        if (!mark || mark.status === null || mark.status === undefined) continue;
+        const sKey = toIdKey(mark.sessionId);
+        if (!sKey) continue;
+        const sDate = sessionDateById.get(sKey);
+        if (!sDate || sDate < from || sDate > effectiveTo) continue;
+
+        const dedupeKey = `${studentKey}|${item.classId}|${sKey}`;
+        if (seenMarks.has(dedupeKey)) continue;
+        seenMarks.add(dedupeKey);
+
+        switch (Number(mark.status)) {
+          case 1:
+            bucket.present += 1;
+            break;
+          case 5:
+            bucket.makeup += 1;
+            break;
+          case 6:
+            bucket.supplementary += 1;
+            break;
+          case 3:
+            bucket.excused += 1;
+            break;
+          case 4:
+            bucket.unreachable += 1;
+            break;
+          default:
+            break;
+        }
+      }
+    }
+  }
+
+  return {
+    yearMonth: params.yearMonth,
+    gradeLevel: params.gradeLevel,
+    cutoffDate: cutoff,
+    classesScanned: params.classResults.length,
+    sessionsCounted: countedSessions.size,
+    byStudentId,
+    byNormName,
+  };
 }
