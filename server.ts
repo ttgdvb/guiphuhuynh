@@ -768,6 +768,62 @@ async function createServer(): Promise<void> {
     );
   });
 
+  app.get('/api/enrollments/:enrollmentId/catchup-schedules', async (req, res) => {
+    const enrollmentId = (req.params.enrollmentId || '').trim();
+    if (!ID_PATTERN.test(enrollmentId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_PARAMS', message: 'Mã ghi danh không hợp lệ.' },
+      });
+      return;
+    }
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/enrollments/${encodeURIComponent(enrollmentId)}/catchup-schedules`,
+      'Không thể tải lịch học cá nhân (lớp đuổi).',
+    );
+  });
+
+  app.get('/api/class-sessions/not-taught', async (req, res) => {
+    await proxyBranchGet(
+      req,
+      res,
+      () => {
+        const url = new URL(`${API_BASE_URL}/class-sessions/not-taught`);
+        const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+        const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+        const classIds = typeof req.query.classIds === 'string' ? req.query.classIds.trim() : '';
+        const page = typeof req.query.page === 'string' ? req.query.page.trim() : '';
+        const pageSize = typeof req.query.pageSize === 'string' ? req.query.pageSize.trim() : '';
+        if (DATE_PATTERN.test(from)) url.searchParams.set('from', from);
+        if (DATE_PATTERN.test(to)) url.searchParams.set('to', to);
+        if (classIds && /^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$/.test(classIds)) {
+          url.searchParams.set('classIds', classIds);
+        }
+        if (INT_PATTERN.test(page)) url.searchParams.set('page', page);
+        if (INT_PATTERN.test(pageSize)) url.searchParams.set('pageSize', pageSize);
+        return url.toString();
+      },
+      'Không thể tải danh sách buổi nghỉ không dạy.',
+    );
+  });
+
+  app.get('/api/tuition/periods/:month/cancelled-sessions', async (req, res) => {
+    const month = (req.params.month || '').trim();
+    if (!MONTH_PATTERN.test(month)) {
+      res.status(400).json({
+        error: { code: 'INVALID_MONTH', message: 'Tháng phải có định dạng YYYY-MM.' },
+      });
+      return;
+    }
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/tuition/periods/${encodeURIComponent(month)}/cancelled-sessions`,
+      'Không thể tải danh sách buổi hủy học phí của kỳ.',
+    );
+  });
+
   app.get('/api/tuition/vouchers', async (req, res) => {
     await proxyBranchGet(
       req,
@@ -786,12 +842,20 @@ async function createServer(): Promise<void> {
     );
   });
 
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: !disableHmr,
+        ws: disableHmr ? false : undefined,
+      },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -806,10 +870,62 @@ async function createServer(): Promise<void> {
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${port}`);
+  function readCliArg(flag: string): string | undefined {
+    const args = process.argv.slice(2);
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === flag && args[i + 1]) {
+        return args[i + 1];
+      }
+      if (arg.startsWith(`${flag}=`)) {
+        return arg.slice(flag.length + 1);
+      }
+    }
+    return undefined;
+  }
+
+  const cliPort = Number(readCliArg('--port') || readCliArg('-p'));
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
+
+  let port = defaultAppPort;
+  if (Number.isInteger(cliPort) && cliPort > 0 && cliPort <= 65535) {
+    port = cliPort;
+  } else if (
+    Number.isInteger(envPort) &&
+    envPort > 0 &&
+    envPort <= 65535 &&
+    (process.env.NODE_ENV === 'production' || !nginxPort || envPort !== nginxPort)
+  ) {
+    port = envPort;
+  }
+
+  const host = readCliArg('--host') || '0.0.0.0';
+
+  const httpServer = app.listen(port, host, () => {
+    console.log(`Server listening on http://${host}:${port}`);
   });
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    console.error('HTTP server error:', err.message);
+    process.exit(1);
+  });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    httpServer.close(() => {
+      Promise.resolve(viteServer?.close())
+        .catch(() => {})
+        .finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 createServer().catch((err) => {

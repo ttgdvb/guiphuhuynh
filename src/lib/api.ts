@@ -279,6 +279,9 @@ export interface ServerClassSchedule {
   shiftName?: string;
   startTime?: string;
   endTime?: string;
+  startsOn?: string | null;
+  endedOn?: string | null;
+  mathTopic?: string | null;
   isActive?: boolean;
 }
 
@@ -310,6 +313,15 @@ export interface ServerClassEnrollment {
   status?: string;
   startsOn?: string | null;
   endedOn?: string | null;
+  mathParts?: string[] | null;
+}
+
+export interface ServerExcludedSession {
+  id?: ServerId;
+  classId?: ServerId | null;
+  date?: string | null;
+  shiftId?: ServerId | null;
+  reason?: string | null;
 }
 
 export interface ServerStudentRecord {
@@ -587,14 +599,84 @@ export async function fetchMonthlyCalendar(
   from: string,
   to: string,
   classIds: ServerId[],
+  view: 'detail' | 'summary' = 'detail',
 ): Promise<unknown> {
-  const params = new URLSearchParams({ from, to, view: 'summary' });
+  const params = new URLSearchParams({ from, to, view });
   if (classIds.length > 0) {
     params.set('classIds', classIds.map((id) => String(id)).join(','));
   }
   return requestJson<unknown>(`/api/class-sessions/calendar?${params.toString()}`, {
     headers: { 'X-Branch-Id': branchId },
   });
+}
+
+export async function fetchEnrollmentCatchupSchedules(
+  branchId: string,
+  enrollmentId: ServerId,
+): Promise<ServerClassSchedule[]> {
+  try {
+    const data = await requestJson<{ items?: ServerClassSchedule[] } | ServerClassSchedule[]>(
+      `/api/enrollments/${encodeURIComponent(String(enrollmentId))}/catchup-schedules`,
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data.items) ? data.items : [];
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchNotTaughtSessions(
+  branchId: string,
+  from: string,
+  to: string,
+  classIds: ServerId[],
+): Promise<ServerExcludedSession[]> {
+  try {
+    const params = new URLSearchParams({ from, to, page: '1', pageSize: '100' });
+    if (classIds.length > 0) {
+      params.set('classIds', classIds.map((id) => String(id)).join(','));
+    }
+    const data = await requestJson<{ items?: ServerExcludedSession[] } | ServerExcludedSession[]>(
+      `/api/class-sessions/not-taught?${params.toString()}`,
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data.items) ? data.items : [];
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchCancelledTuitionSessions(
+  branchId: string,
+  month: string,
+): Promise<ServerExcludedSession[]> {
+  try {
+    const data = await requestJson<{ items?: ServerExcludedSession[] } | ServerExcludedSession[]>(
+      `/api/tuition/periods/${encodeURIComponent(month)}/cancelled-sessions`,
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data.items) ? data.items : [];
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return [];
+    }
+    throw err;
+  }
 }
 
 export async function fetchTuitionSettings(branchId: string): Promise<ServerTuitionSettings | null> {

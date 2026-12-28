@@ -438,6 +438,89 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AccountingGradeLayout": {
+      "title": "AccountingGradeLayout",
+      "description": "Cấu hình tên và ánh xạ 4 cột môn học cho từng khối lớp tại cơ sở (dùng để đổi tên môn khác ngoài Toán/Hóa/Lý/Anh và tái sử dụng cho các tháng sau).",
+      "type": "object",
+      "properties": {
+        "branchId": {
+          "type": "string",
+          "description": "ID cơ sở.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gradeLevel": {
+          "type": "string",
+          "description": "Khối lớp (ví dụ 12, 9, 6).",
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slot1Label": {
+          "type": "string",
+          "description": "Tên cột môn 1 (Excel E3).",
+          "maxLength": 64
+        },
+        "slot2Label": {
+          "type": "string",
+          "description": "Tên cột môn 2 (Excel H3).",
+          "maxLength": 64
+        },
+        "slot3Label": {
+          "type": "string",
+          "description": "Tên cột môn 3 (Excel K3).",
+          "maxLength": 64
+        },
+        "slot4Label": {
+          "type": "string",
+          "description": "Tên cột môn 4 (Excel N3).",
+          "maxLength": 64
+        },
+        "slot1SubjectId": {
+          "type": "string",
+          "description": "ID môn học máy chủ ánh xạ vào cột 1 (hoặc rỗng nếu tự nhận diện).",
+          "maxLength": 64
+        },
+        "slot2SubjectId": {
+          "type": "string",
+          "description": "ID môn học máy chủ ánh xạ vào cột 2.",
+          "maxLength": 64
+        },
+        "slot3SubjectId": {
+          "type": "string",
+          "description": "ID môn học máy chủ ánh xạ vào cột 3.",
+          "maxLength": 64
+        },
+        "slot4SubjectId": {
+          "type": "string",
+          "description": "ID môn học máy chủ ánh xạ vào cột 4.",
+          "maxLength": 64
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Tên người cập nhật gần nhất.",
+          "maxLength": 150
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm cập nhật phía máy chủ."
+        }
+      },
+      "required": [
+        "branchId",
+        "gradeLevel",
+        "slot1Label",
+        "slot2Label",
+        "slot3Label",
+        "slot4Label",
+        "slot1SubjectId",
+        "slot2SubjectId",
+        "slot3SubjectId",
+        "slot4SubjectId",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -470,6 +553,12 @@
         "$ref": "#/entities/AccountingLedgerEntry"
       },
       "description": "Sổ kế toán học phí theo tháng và khối lớp với khóa {branchId}_{yearMonth}_{gradeLevel}_{studentKey}."
+    },
+    "/accounting_grade_layouts/{layoutId}": {
+      "schema": {
+        "$ref": "#/entities/AccountingGradeLayout"
+      },
+      "description": "Cấu hình 4 cột môn học theo cơ sở và khối lớp với khóa {branchId}_{gradeLevel}."
     }
   }
 }

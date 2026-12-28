@@ -261,6 +261,49 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidAccountingGradeLayout(data) {
+      return data.keys().hasAll([
+        'branchId',
+        'gradeLevel',
+        'slot1Label',
+        'slot2Label',
+        'slot3Label',
+        'slot4Label',
+        'slot1SubjectId',
+        'slot2SubjectId',
+        'slot3SubjectId',
+        'slot4SubjectId',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'branchId',
+        'gradeLevel',
+        'slot1Label',
+        'slot2Label',
+        'slot3Label',
+        'slot4Label',
+        'slot1SubjectId',
+        'slot2SubjectId',
+        'slot3SubjectId',
+        'slot4SubjectId',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 16 && data.gradeLevel.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.slot1Label is string && data.slot1Label.size() >= 1 && data.slot1Label.size() <= 64 &&
+      data.slot2Label is string && data.slot2Label.size() >= 1 && data.slot2Label.size() <= 64 &&
+      data.slot3Label is string && data.slot3Label.size() >= 1 && data.slot3Label.size() <= 64 &&
+      data.slot4Label is string && data.slot4Label.size() >= 1 && data.slot4Label.size() <= 64 &&
+      data.slot1SubjectId is string && data.slot1SubjectId.size() <= 64 &&
+      data.slot2SubjectId is string && data.slot2SubjectId.size() <= 64 &&
+      data.slot3SubjectId is string && data.slot3SubjectId.size() <= 64 &&
+      data.slot4SubjectId is string && data.slot4SubjectId.size() <= 64 &&
+      data.updatedBy is string && data.updatedBy.size() <= 150 &&
+      data.updatedAt is timestamp;
+    }
+
     match /staff_checkouts/{checkoutId} {
       allow get: if isValidId(checkoutId);
 
@@ -429,6 +472,37 @@ service cloud.firestore {
         ]);
 
       allow delete: if isValidId(entryId);
+    }
+
+    match /accounting_grade_layouts/{layoutId} {
+      allow get: if isValidId(layoutId);
+
+      allow list: if false;
+
+      allow create: if isValidId(layoutId) &&
+        isValidAccountingGradeLayout(incoming()) &&
+        layoutId == incoming().branchId + '_' + incoming().gradeLevel &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(layoutId) &&
+        isValidAccountingGradeLayout(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().gradeLevel == existing().gradeLevel &&
+        incoming().updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'slot1Label',
+          'slot2Label',
+          'slot3Label',
+          'slot4Label',
+          'slot1SubjectId',
+          'slot2SubjectId',
+          'slot3SubjectId',
+          'slot4SubjectId',
+          'updatedBy',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }

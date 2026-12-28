@@ -1,9 +1,14 @@
 import ExcelJS from 'exceljs';
-import type { AccountingBranchConfig, AccountingLedgerRow } from '../types/accounting';
+import type {
+  AccountingBranchConfig,
+  AccountingLedgerRow,
+  AccountingSubjectLabels,
+} from '../types/accounting';
 import {
   buildImportedStudentKey,
   computeRowAutoTotal,
   createBlankLedgerRow,
+  formatAccountingListHeading,
   formatMonthHeading,
   formatPhoneClean,
   recalculateRowAmounts,
@@ -46,12 +51,19 @@ function sanitizeSegment(raw: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+function sanitizeSheetName(raw: string): string {
+  const cleaned = raw.replace(/[\\/*?:[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+  return (cleaned || 'Ke_toan').slice(0, 31);
+}
+
 export interface AccountingExportInput {
   branchName: string;
   gradeLevel: string;
   yearMonth: string;
   rows: AccountingLedgerRow[];
   highlightMissingPhone: boolean;
+  subjectLabels?: AccountingSubjectLabels;
+  classFilterLabel?: string;
 }
 
 /**
@@ -68,7 +80,11 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   workbook.created = new Date();
 
   const monthHeading = formatMonthHeading(input.yearMonth);
-  const sheetTitle = `Lop ${input.gradeLevel} ${input.yearMonth}`.slice(0, 31);
+  const sheetTitle = sanitizeSheetName(
+    input.classFilterLabel
+      ? `${input.classFilterLabel} ${input.yearMonth}`
+      : `Lop ${input.gradeLevel} ${input.yearMonth}`,
+  );
   const ws = workbook.addWorksheet(sheetTitle, {
     views: [{ showGridLines: true, state: 'frozen', xSplit: 2, ySplit: 5 }],
     pageSetup: {
@@ -119,7 +135,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   ws.mergeCells('N4:O4');
   ws.mergeCells('P4:P5');
 
-  ws.getCell('A1').value = `DANH SÁCH HỌC SINH LỚP ${input.gradeLevel.toUpperCase()}`;
+  ws.getCell('A1').value = formatAccountingListHeading(input.gradeLevel, input.classFilterLabel);
   ws.getCell('E1').value = monthHeading;
   ws.getCell('E2').value = 'Môn';
   ws.getCell('Q2').value = 'Đơn vị tính: Nghìn đồng';
@@ -128,10 +144,17 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   ws.getCell('B3').value = 'HỌ TÊN';
   ws.getCell('C3').value = 'SĐT';
 
-  ws.getCell('E3').value = 'Toán';
-  ws.getCell('H3').value = 'Hoá học';
-  ws.getCell('K3').value = 'Vật Lý';
-  ws.getCell('N3').value = 'Tiếng Anh';
+  const labels: AccountingSubjectLabels = {
+    math: input.subjectLabels?.math?.trim() || 'Toán',
+    chemistry: input.subjectLabels?.chemistry?.trim() || 'Hoá học',
+    physics: input.subjectLabels?.physics?.trim() || 'Vật Lý',
+    english: input.subjectLabels?.english?.trim() || 'Tiếng Anh',
+  };
+
+  ws.getCell('E3').value = labels.math;
+  ws.getCell('H3').value = labels.chemistry;
+  ws.getCell('K3').value = labels.physics;
+  ws.getCell('N3').value = labels.english;
 
   ws.getCell('Q3').value = 'Số tiền';
   ws.getCell('R3').value = 'Ngày thu';
@@ -360,7 +383,10 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
 
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
   const safeGrade = sanitizeSegment(input.gradeLevel) || 'Lop';
-  const filename = `Ke_toan_Lop_${safeGrade}_${safeBranch}_${input.yearMonth}.xlsx`;
+  const safeClass = input.classFilterLabel ? sanitizeSegment(input.classFilterLabel) : '';
+  const filename = safeClass
+    ? `Ke_toan_${safeClass}_${safeBranch}_${input.yearMonth}.xlsx`
+    : `Ke_toan_Lop_${safeGrade}_${safeBranch}_${input.yearMonth}.xlsx`;
 
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
@@ -424,6 +450,11 @@ function normalizeHeader(raw: string): string {
     .trim();
 }
 
+export interface AccountingExcelImportResult {
+  rows: AccountingLedgerRow[];
+  subjectLabels?: Partial<AccountingSubjectLabels>;
+}
+
 /**
  * Imports students, parent phone numbers, subject sessions/debts, and notes from an uploaded .xlsx file.
  * Supports BOTH:
@@ -433,7 +464,7 @@ function normalizeHeader(raw: string): string {
 export async function importAccountingFromExcel(
   file: File,
   config: AccountingBranchConfig,
-): Promise<AccountingLedgerRow[]> {
+): Promise<AccountingExcelImportResult> {
   const buffer = await file.arrayBuffer();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
@@ -457,6 +488,26 @@ export async function importAccountingFromExcel(
   const importedRows: AccountingLedgerRow[] = [];
 
   if (boMeRowCount >= 2 && templateStartRow > 0) {
+    // Detect custom subject headers from row 3 (E3, H3, K3, N3) if present
+    const subjectLabels: Partial<AccountingSubjectLabels> = {};
+    const headerRow = Math.max(1, templateStartRow - 3);
+    const eLabel = cellToString(ws.getCell(headerRow, 5));
+    const hLabel = cellToString(ws.getCell(headerRow, 8));
+    const kLabel = cellToString(ws.getCell(headerRow, 11));
+    const nLabel = cellToString(ws.getCell(headerRow, 14));
+    if (eLabel && !normalizeHeader(eLabel).includes('thang') && !normalizeHeader(eLabel).includes('so buoi')) {
+      subjectLabels.math = eLabel.slice(0, 64);
+    }
+    if (hLabel && !normalizeHeader(hLabel).includes('thang') && !normalizeHeader(hLabel).includes('so buoi')) {
+      subjectLabels.chemistry = hLabel.slice(0, 64);
+    }
+    if (kLabel && !normalizeHeader(kLabel).includes('thang') && !normalizeHeader(kLabel).includes('so buoi')) {
+      subjectLabels.physics = kLabel.slice(0, 64);
+    }
+    if (nLabel && !normalizeHeader(nLabel).includes('thang') && !normalizeHeader(nLabel).includes('so buoi')) {
+      subjectLabels.english = nLabel.slice(0, 64);
+    }
+
     // Parse 2-row-per-student accounting template
     for (let r = templateStartRow; r <= ws.rowCount; r += 2) {
       const nameRaw = cellToString(ws.getCell(r, 2));
@@ -515,7 +566,10 @@ export async function importAccountingFromExcel(
       importedRows.push(!hasAnyAmount && hasAnySessions ? recalculateRowAmounts(row, config) : row);
     }
 
-    return importedRows;
+    return {
+      rows: importedRows,
+      subjectLabels: Object.keys(subjectLabels).length > 0 ? subjectLabels : undefined,
+    };
   }
 
   // Fallback: Parse flat 1-row-per-student Excel sheet by matching column headers
@@ -608,5 +662,5 @@ export async function importAccountingFromExcel(
     throw new Error('Không đọc được dòng học sinh nào từ file Excel đã chọn.');
   }
 
-  return importedRows;
+  return { rows: importedRows };
 }

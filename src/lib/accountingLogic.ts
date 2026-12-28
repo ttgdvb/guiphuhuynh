@@ -2,8 +2,19 @@ import type {
   AccountingBranchConfig,
   AccountingLedgerRow,
   AccountingSubjectKey,
+  AccountingSubjectLabels,
+  AccountingSubjectSlots,
 } from '../types/accounting';
-import { toIdKey, type ServerClassSchedule, type ServerSubject, type ServerTuitionSettings } from './api';
+import {
+  toIdKey,
+  type ServerClass,
+  type ServerClassEnrollment,
+  type ServerClassSchedule,
+  type ServerExcludedSession,
+  type ServerId,
+  type ServerSubject,
+  type ServerTuitionSettings,
+} from './api';
 import { getTodayVietnamDate } from './reportLogic';
 
 export const ACCOUNTING_SUBJECTS: ReadonlyArray<{
@@ -14,6 +25,13 @@ export const ACCOUNTING_SUBJECTS: ReadonlyArray<{
   { key: 'chemistry', label: 'Hoá học' },
   { key: 'physics', label: 'Vật Lý' },
   { key: 'english', label: 'Tiếng Anh' },
+];
+
+export const SLOT_KEYS: readonly AccountingSubjectKey[] = [
+  'math',
+  'chemistry',
+  'physics',
+  'english',
 ];
 
 export const DEFAULT_GRADE_OPTIONS = [
@@ -30,6 +48,24 @@ export const DEFAULT_GRADE_OPTIONS = [
   '2',
   '1',
 ];
+
+export function createDefaultSubjectSlots(): AccountingSubjectSlots {
+  return {
+    math: { key: 'math', label: 'Toán', subjectId: '' },
+    chemistry: { key: 'chemistry', label: 'Hoá học', subjectId: '' },
+    physics: { key: 'physics', label: 'Vật Lý', subjectId: '' },
+    english: { key: 'english', label: 'Tiếng Anh', subjectId: '' },
+  };
+}
+
+export function extractSubjectLabels(slots: AccountingSubjectSlots): AccountingSubjectLabels {
+  return {
+    math: slots.math.label.trim() || 'Toán',
+    chemistry: slots.chemistry.label.trim() || 'Hoá học',
+    physics: slots.physics.label.trim() || 'Vật Lý',
+    english: slots.english.label.trim() || 'Tiếng Anh',
+  };
+}
 
 export function getCurrentYearMonthVietnam(): string {
   return getTodayVietnamDate().slice(0, 7);
@@ -70,18 +106,44 @@ export function getMonthDateBounds(yearMonth: string): { from: string; to: strin
   };
 }
 
-function normalizeVietnamese(raw: string): string {
+export function normalizeVietnamese(raw: string): string {
   return raw
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
+function canonicalSubjectToken(raw: string): string {
+  const n = normalizeVietnamese(raw);
+  if (!n) return '';
+  if (n.includes('toan') || n.includes('math')) return 'toan';
+  if (n.includes('hoa') || n.includes('chem')) return 'hoa';
+  if (n.includes('vat ly') || n.includes('vat li') || n.includes('phys') || /\bly\b/.test(n)) {
+    return 'vat_ly';
+  }
+  if (n.includes('tieng anh') || n.includes('anh') || n.includes('english') || /\beng\b/.test(n)) {
+    return 'tieng_anh';
+  }
+  if (n.includes('ngu van') || n === 'van' || /\bvan\b/.test(n) || n.includes('lit')) return 'ngu_van';
+  if (n.includes('khoa hoc tu nhien') || n.includes('khtn')) return 'khtn';
+  if (n.includes('tieng viet') || n === 'tv') return 'tieng_viet';
+  if (n.includes('sinh') || n.includes('bio')) return 'sinh_hoc';
+  if (n.includes('lich su') || n === 'su' || /\bsu\b/.test(n) || n.includes('hist')) return 'lich_su';
+  if (n.includes('dia ly') || n.includes('dia li') || n === 'dia' || /\bdia\b/.test(n) || n.includes('geo')) {
+    return 'dia_ly';
+  }
+  if (n.includes('tin hoc') || n === 'tin' || n.includes('it') || n.includes('comp')) return 'tin_hoc';
+  if (n.includes('gdcd') || n.includes('giao duc cong dan') || n.includes('ktpl')) return 'gdcd';
+  if (n.includes('khoa hoc xa hoi') || n.includes('khxh')) return 'khxh';
+  return n;
+}
+
 /**
- * Maps a Việt Bắc subject object (name / code) strictly to one of the 4 accounting columns.
+ * Maps a Việt Bắc subject object (name / code) to one of the 4 canonical default columns if it matches Toán/Hóa/Lý/Anh.
  */
 export function resolveAccountingSubjectKey(
   subjectName?: string | null,
@@ -99,6 +161,38 @@ export function resolveAccountingSubjectKey(
     return 'english';
   }
   return null;
+}
+
+/**
+ * Checks whether a Việt Bắc class is configured as a Math (Toán) class using its subject catalog entry first.
+ */
+export function isMathServerClass(
+  cls: Pick<ServerClass, 'subjectId' | 'subjectName' | 'subjectCode' | 'name'>,
+  subjectsById?: Map<string, ServerSubject>,
+): boolean {
+  const idKey = toIdKey(cls.subjectId);
+  const catalog = idKey && subjectsById ? subjectsById.get(idKey) : undefined;
+  const effName = (catalog?.name || cls.subjectName || '').trim();
+  const effCode = (catalog?.code || cls.subjectCode || '').trim();
+  if (effName || effCode) {
+    return resolveAccountingSubjectKey(effName, effCode) === 'math';
+  }
+  return resolveAccountingSubjectKey(cls.name) === 'math';
+}
+
+export function formatAccountingListHeading(
+  gradeLevel: string,
+  classFilterLabel?: string | null,
+): string {
+  const custom = (classFilterLabel || '').trim();
+  if (!custom) {
+    return `DANH SÁCH HỌC SINH LỚP ${gradeLevel.toUpperCase()}`;
+  }
+  const norm = normalizeVietnamese(custom);
+  if (norm.startsWith('lop ') || norm.startsWith('khoi ')) {
+    return `DANH SÁCH HỌC SINH ${custom.toUpperCase()}`;
+  }
+  return `DANH SÁCH HỌC SINH LỚP ${custom.toUpperCase()}`;
 }
 
 export function normalizeGradeLevel(raw: unknown): string {
@@ -120,6 +214,229 @@ export function buildSubjectKeyById(subjects: ServerSubject[]): Map<string, Acco
     }
   }
   return map;
+}
+
+export interface DetectedGradeSubject {
+  subjectId: string;
+  name: string;
+  code: string;
+  weight: number;
+}
+
+/**
+ * Auto-maps all actual subjects taught in a grade into the 4 accounting columns,
+ * automatically renaming unused default slots (e.g., Hoá học -> Ngữ Văn or KHTN)
+ * so students studying subjects outside Toán/Hóa/Lý/Anh get accurate columns and counts.
+ */
+export function autoResolveGradeSubjectSlots(params: {
+  gradeClasses: ServerClass[];
+  subjects: ServerSubject[];
+  extraSubjects?: Array<{ subjectId?: ServerId | null; subjectName?: string | null; weight?: number }>;
+  existingSlots?: AccountingSubjectSlots | null;
+  hasSavedLayout?: boolean;
+}): {
+  slots: AccountingSubjectSlots;
+  detectedSubjects: DetectedGradeSubject[];
+  overflowSubjects: string[];
+} {
+  const subjectsById = new Map<string, ServerSubject>();
+  for (const s of params.subjects) {
+    const idKey = toIdKey(s?.id);
+    if (idKey) subjectsById.set(idKey, s);
+  }
+
+  // Deduplicate detected subjects in this grade by subjectId (or canonical token if no ID)
+  const detectedMap = new Map<string, DetectedGradeSubject>();
+
+  const registerSubject = (
+    rawId: ServerId | null | undefined,
+    rawName: string | null | undefined,
+    rawCode: string | null | undefined,
+    weightAdd: number,
+  ) => {
+    const idKey = toIdKey(rawId) ?? '';
+    const catalog = idKey ? subjectsById.get(idKey) : undefined;
+    const name = (catalog?.name || rawName || '').trim();
+    const code = (catalog?.code || rawCode || '').trim();
+    if (!idKey && !name) return;
+
+    const dedupeKey = idKey ? `id:${idKey}` : `tok:${canonicalSubjectToken(name || code)}`;
+    const prev = detectedMap.get(dedupeKey);
+    if (prev) {
+      prev.weight += weightAdd;
+      if (!prev.name && name) prev.name = name;
+      if (!prev.code && code) prev.code = code;
+      if (!prev.subjectId && idKey) prev.subjectId = idKey;
+    } else {
+      detectedMap.set(dedupeKey, {
+        subjectId: idKey,
+        name: name || code || `Môn ${idKey}`,
+        code,
+        weight: weightAdd,
+      });
+    }
+  };
+
+  for (const cls of params.gradeClasses) {
+    const studentWeight = Math.max(1, Number(cls.assignedStudentCount ?? 0) || 1);
+    registerSubject(cls.subjectId, cls.subjectName, cls.subjectCode, studentWeight);
+  }
+
+  if (params.extraSubjects) {
+    for (const extra of params.extraSubjects) {
+      registerSubject(extra.subjectId, extra.subjectName, null, extra.weight ?? 1);
+    }
+  }
+
+  const detectedSubjects = Array.from(detectedMap.values()).sort(
+    (a, b) => b.weight - a.weight || a.name.localeCompare(b.name, 'vi'),
+  );
+
+  const defaults = createDefaultSubjectSlots();
+  const result: AccountingSubjectSlots = params.existingSlots
+    ? {
+        math: { ...params.existingSlots.math },
+        chemistry: { ...params.existingSlots.chemistry },
+        physics: { ...params.existingSlots.physics },
+        english: { ...params.existingSlots.english },
+      }
+    : createDefaultSubjectSlots();
+
+  if (detectedSubjects.length === 0) {
+    return { slots: result, detectedSubjects: [], overflowSubjects: [] };
+  }
+
+  // Track which slots are locked to an actively matched subject in this grade
+  const claimedSlots = new Set<AccountingSubjectKey>();
+  const matchedDetected = new Set<DetectedGradeSubject>();
+
+  const matchesSlot = (subj: DetectedGradeSubject, slot: AccountingSubjectSlots[AccountingSubjectKey]): boolean => {
+    if (slot.subjectId && subj.subjectId && slot.subjectId === subj.subjectId) return true;
+    const slotTok = canonicalSubjectToken(slot.label);
+    const subjTok = canonicalSubjectToken(subj.name || subj.code);
+    return Boolean(slotTok && subjTok && slotTok === subjTok);
+  };
+
+  // Pass 1: If user has a saved custom layout, preserve slots that match detected subjects
+  if (params.hasSavedLayout && params.existingSlots) {
+    for (const slotKey of SLOT_KEYS) {
+      const slot = result[slotKey];
+      const found = detectedSubjects.find((d) => !matchedDetected.has(d) && matchesSlot(d, slot));
+      if (found) {
+        result[slotKey] = {
+          key: slotKey,
+          label: slot.label.trim() || found.name,
+          subjectId: slot.subjectId || found.subjectId,
+        };
+        claimedSlots.add(slotKey);
+        matchedDetected.add(found);
+      } else if (slot.subjectId) {
+        // Keep explicitly chosen server subjectId even if 0 classes right now
+        claimedSlots.add(slotKey);
+      }
+    }
+  } else {
+    // Reset to clean defaults before auto-assigning when no saved layout exists
+    for (const slotKey of SLOT_KEYS) {
+      result[slotKey] = { ...defaults[slotKey] };
+    }
+  }
+
+  // Pass 2: Place canonical default subjects (Toán, Hoá học, Vật Lý, Tiếng Anh) into their natural slots if unclaimed
+  for (const subj of detectedSubjects) {
+    if (matchedDetected.has(subj)) continue;
+    const canonicalKey = resolveAccountingSubjectKey(subj.name, subj.code);
+    if (canonicalKey && !claimedSlots.has(canonicalKey)) {
+      result[canonicalKey] = {
+        key: canonicalKey,
+        label: subj.name || defaults[canonicalKey].label,
+        subjectId: subj.subjectId,
+      };
+      claimedSlots.add(canonicalKey);
+      matchedDetected.add(subj);
+    }
+  }
+
+  // Pass 3: Place ALL remaining subjects (e.g., Ngữ Văn, KHTN, Sinh học, Tiếng Việt, Lịch sử...)
+  // into any unclaimed slot AND rename that slot's header to the real subject's name!
+  const overflowSubjects: string[] = [];
+  for (const subj of detectedSubjects) {
+    if (matchedDetected.has(subj)) continue;
+    const freeSlotKey = SLOT_KEYS.find((k) => !claimedSlots.has(k));
+    if (freeSlotKey) {
+      result[freeSlotKey] = {
+        key: freeSlotKey,
+        label: subj.name,
+        subjectId: subj.subjectId,
+      };
+      claimedSlots.add(freeSlotKey);
+      matchedDetected.add(subj);
+    } else {
+      overflowSubjects.push(subj.name);
+    }
+  }
+
+  return { slots: result, detectedSubjects, overflowSubjects };
+}
+
+/**
+ * Resolves a class, notice line, or debt item to one of the 4 dynamic subject columns.
+ */
+export function resolveSubjectToSlot(
+  input: {
+    subjectId?: ServerId | null;
+    subjectName?: string | null;
+    subjectCode?: string | null;
+  },
+  slots: AccountingSubjectSlots,
+  subjectsById?: Map<string, ServerSubject>,
+): AccountingSubjectKey | null {
+  const idKey = toIdKey(input.subjectId) ?? '';
+  const catalog = idKey && subjectsById ? subjectsById.get(idKey) : undefined;
+  const effName = (catalog?.name || input.subjectName || '').trim();
+  const effCode = (catalog?.code || input.subjectCode || '').trim();
+
+  // 1. Exact subjectId match against configured slots
+  if (idKey) {
+    for (const slotKey of SLOT_KEYS) {
+      if (slots[slotKey].subjectId && slots[slotKey].subjectId === idKey) {
+        return slotKey;
+      }
+    }
+  }
+
+  // 2. Normalized subject token match against configured slot labels
+  const subjTok = canonicalSubjectToken(effName || effCode);
+  if (subjTok) {
+    for (const slotKey of SLOT_KEYS) {
+      const slotTok = canonicalSubjectToken(slots[slotKey].label);
+      if (slotTok && slotTok === subjTok) {
+        return slotKey;
+      }
+    }
+    // Also check normalized substring match for custom renamed columns (e.g. "Văn" vs "Ngữ văn")
+    const subjNorm = normalizeVietnamese(effName || effCode);
+    for (const slotKey of SLOT_KEYS) {
+      const slotNorm = normalizeVietnamese(slots[slotKey].label);
+      if (slotNorm && subjNorm && (slotNorm === subjNorm || subjNorm.includes(slotNorm) || slotNorm.includes(subjNorm))) {
+        return slotKey;
+      }
+    }
+  }
+
+  // 3. Canonical default fallback ONLY if that default slot hasn't been reassigned to another subject
+  const canonical = resolveAccountingSubjectKey(effName, effCode);
+  if (canonical) {
+    const slot = slots[canonical];
+    const defaults = createDefaultSubjectSlots();
+    const slotTok = canonicalSubjectToken(slot.label);
+    const defaultTok = canonicalSubjectToken(defaults[canonical].label);
+    if (!slot.subjectId && slotTok === defaultTok) {
+      return canonical;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -160,86 +477,290 @@ export function extractServerUnitPriceThousand(settings: ServerTuitionSettings |
   return null;
 }
 
+function toIsoDatePrefix(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw).trim());
+  return m ? m[1] : '';
+}
+
+export interface CalendarSessionItem {
+  classId: string;
+  date: string;
+  shiftId: string;
+  state: string;
+  isExtra: boolean;
+  isCatchup: boolean;
+  notTaught: boolean;
+  movedToDate: string;
+  movedFromDate: string;
+  mathTopic: string | null;
+}
+
 /**
- * Counts how many times weekly class schedule slots fall within `yearMonth`.
- * Supports both JS getUTCDay() (0=Sun..6=Sat) and ISO weekday (1=Mon..7=Sun) conventions.
+ * Parses `/api/class-sessions/calendar?view=detail` into structured per-class session records,
+ * plus builds per-class sets of excluded `(date|shiftId)` keys and sessions moved into the month.
+ */
+export function parseMonthlyCalendarAndExclusions(params: {
+  calendarDetail: unknown;
+  notTaughtSessions: ServerExcludedSession[];
+  cancelledTuitionSessions: ServerExcludedSession[];
+  monthFrom: string;
+  monthTo: string;
+}): {
+  excludedByClass: Map<string, Set<string>>;
+  movedInDatesByClass: Map<string, string[]>;
+  calendarMainSessionsByClass: Map<string, CalendarSessionItem[]>;
+} {
+  const excludedByClass = new Map<string, Set<string>>();
+  const movedInDatesByClass = new Map<string, string[]>();
+  const calendarMainSessionsByClass = new Map<string, CalendarSessionItem[]>();
+
+  const addExcluded = (classId: string, date: string, shiftId?: string | null) => {
+    if (!classId || !date) return;
+    if (date < params.monthFrom || date > params.monthTo) return;
+    const set = excludedByClass.get(classId) ?? new Set<string>();
+    set.add(`${date}|${shiftId || '*'}`);
+    excludedByClass.set(classId, set);
+  };
+
+  for (const item of [...params.notTaughtSessions, ...params.cancelledTuitionSessions]) {
+    const clsKey = toIdKey(item?.classId);
+    const date = toIsoDatePrefix(item?.date);
+    const shiftKey = toIdKey(item?.shiftId);
+    if (clsKey && date) {
+      addExcluded(clsKey, date, shiftKey);
+    }
+  }
+
+  const seenCalendarKeys = new Set<string>();
+  const visitEntry = (raw: unknown, parentDate?: string) => {
+    if (!raw || typeof raw !== 'object') return;
+    const obj = raw as Record<string, unknown>;
+    const clsKey = toIdKey(obj.classId);
+    const date = toIsoDatePrefix(typeof obj.date === 'string' ? obj.date : parentDate);
+    if (!clsKey || !date) return;
+
+    const shiftKey = toIdKey(obj.shiftId) ?? '';
+    const state = typeof obj.state === 'string' ? obj.state : '';
+    const isExtra = Boolean(obj.isExtra);
+    const isCatchup = Boolean(obj.isCatchup);
+    const notTaught = Boolean(
+      state === 'notTaught' || obj.notTaught || obj.cancelled || obj.isCancelled,
+    );
+
+    let movedToDate = '';
+    if (typeof obj.movedTo === 'string') {
+      movedToDate = toIsoDatePrefix(obj.movedTo);
+    } else if (obj.movedTo && typeof obj.movedTo === 'object') {
+      const mt = obj.movedTo as Record<string, unknown>;
+      movedToDate = toIsoDatePrefix(typeof mt.toDate === 'string' ? mt.toDate : typeof mt.date === 'string' ? mt.date : '');
+    }
+
+    let movedFromDate = '';
+    if (typeof obj.movedFrom === 'string') {
+      movedFromDate = toIsoDatePrefix(obj.movedFrom);
+    } else if (obj.movedFrom && typeof obj.movedFrom === 'object') {
+      const mf = obj.movedFrom as Record<string, unknown>;
+      movedFromDate = toIsoDatePrefix(typeof mf.fromDate === 'string' ? mf.fromDate : typeof mf.date === 'string' ? mf.date : '');
+    }
+
+    const dedupe = `${clsKey}|${date}|${shiftKey}|${isExtra ? 1 : 0}|${isCatchup ? 1 : 0}`;
+    if (seenCalendarKeys.has(dedupe)) return;
+    seenCalendarKeys.add(dedupe);
+
+    if (notTaught) {
+      addExcluded(clsKey, date, shiftKey || '*');
+      return;
+    }
+
+    // If a scheduled session in this month was moved to a date OUTSIDE this month, exclude it from this month
+    if ((state === 'moved' || obj.movedTo) && movedToDate && (movedToDate < params.monthFrom || movedToDate > params.monthTo)) {
+      addExcluded(clsKey, date, shiftKey || '*');
+      return;
+    }
+
+    // If a session from OUTSIDE this month was moved INTO this month, count it as an extra in-month date
+    if (movedFromDate && (movedFromDate < params.monthFrom || movedFromDate > params.monthTo) && date >= params.monthFrom && date <= params.monthTo) {
+      const arr = movedInDatesByClass.get(clsKey) ?? [];
+      arr.push(date);
+      movedInDatesByClass.set(clsKey, arr);
+    }
+
+    if (!isExtra && !isCatchup && state !== 'moved' && !obj.movedTo && date >= params.monthFrom && date <= params.monthTo) {
+      const arr = calendarMainSessionsByClass.get(clsKey) ?? [];
+      arr.push({
+        classId: clsKey,
+        date,
+        shiftId: shiftKey,
+        state,
+        isExtra,
+        isCatchup,
+        notTaught,
+        movedToDate,
+        movedFromDate,
+        mathTopic: typeof obj.mathTopic === 'string' ? obj.mathTopic : null,
+      });
+      calendarMainSessionsByClass.set(clsKey, arr);
+    }
+  };
+
+  const cal = params.calendarDetail;
+  if (cal && typeof cal === 'object') {
+    const root = cal as Record<string, unknown>;
+    const lists = [root.items, root.sessions, root.days, root.dates, cal];
+    for (const candidate of lists) {
+      if (!Array.isArray(candidate)) continue;
+      for (const entry of candidate) {
+        if (!entry || typeof entry !== 'object') continue;
+        const e = entry as Record<string, unknown>;
+        const dayDate = toIsoDatePrefix(typeof e.date === 'string' ? e.date : undefined);
+        if (Array.isArray(e.sessions)) {
+          for (const s of e.sessions) visitEntry(s, dayDate);
+        } else if (Array.isArray(e.items)) {
+          for (const s of e.items) visitEntry(s, dayDate);
+        } else {
+          visitEntry(e, dayDate);
+        }
+      }
+    }
+  }
+
+  return { excludedByClass, movedInDatesByClass, calendarMainSessionsByClass };
+}
+
+function normalizeWeekdayToJsDay(rawWeekday: number, usesVn2To8: boolean): number {
+  if (usesVn2To8) {
+    return rawWeekday === 8 ? 0 : rawWeekday - 1;
+  }
+  if (rawWeekday === 7) return 0;
+  return ((rawWeekday % 7) + 7) % 7;
+}
+
+/**
+ * Counts exact billable sessions in `yearMonth` for a given schedule set and optional student enrollment.
+ * Enforces:
+ * 1) Schedule effective date window (`startsOn <= isoDate <= endedOn`) — prevents double-counting old schedules!
+ * 2) Deduplication by `(weekday, shiftId)` per date — matches Việt Bắc's timetable logic.
+ * 3) Student enrollment window (`enrollment.startsOn <= isoDate <= enrollment.endedOn`).
+ * 4) Math parts filtering (`ALGEBRA` / `GEOMETRY`) when enrollment specifies `mathParts`.
+ * 5) Subtraction of `not-taught` and `cancelled-sessions` on exact `(date, shiftId)`.
+ */
+export function countSessionsForEnrollmentInMonth(params: {
+  schedules: ServerClassSchedule[];
+  yearMonth: string;
+  enrollment?: Pick<ServerClassEnrollment, 'startsOn' | 'endedOn' | 'mathParts'> | null;
+  excludedKeys?: Set<string> | null;
+  movedInDates?: string[] | null;
+  fallbackCalendarSessions?: CalendarSessionItem[] | null;
+}): number {
+  const { from, to, daysInMonth } = getMonthDateBounds(params.yearMonth);
+  const [year, month] = from.split('-').map(Number);
+
+  const enrStart = toIsoDatePrefix(params.enrollment?.startsOn);
+  const enrEnd = toIsoDatePrefix(params.enrollment?.endedOn);
+  const mathParts =
+    Array.isArray(params.enrollment?.mathParts) && params.enrollment.mathParts.length > 0
+      ? new Set(params.enrollment.mathParts.map((p) => String(p).toUpperCase()))
+      : null;
+
+  // If enrollment completely outside this month, 0 sessions
+  if (enrStart && enrStart > to) return 0;
+  if (enrEnd && enrEnd < from) return 0;
+
+  const isDateInEnrollmentWindow = (isoDate: string): boolean => {
+    if (enrStart && isoDate < enrStart) return false;
+    if (enrEnd && isoDate > enrEnd) return false;
+    return true;
+  };
+
+  const validSchedules = (params.schedules || []).filter((s) => {
+    if (!s || s.isActive === false) return false;
+    const w = Number(s.weekday);
+    return Number.isFinite(w);
+  });
+
+  if (validSchedules.length === 0) {
+    // Fallback to detail calendar main sessions when class schedule list is empty
+    const calList = params.fallbackCalendarSessions ?? [];
+    if (calList.length === 0) return 0;
+    let count = 0;
+    for (const item of calList) {
+      if (!isDateInEnrollmentWindow(item.date)) continue;
+      if (mathParts && item.mathTopic && !mathParts.has(item.mathTopic.toUpperCase())) continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  const allWeekdays = validSchedules.map((s) => Number(s.weekday));
+  const usesVn2To8 =
+    allWeekdays.some((w) => w === 8) && !allWeekdays.some((w) => w === 0 || w === 1);
+
+  const excluded = params.excludedKeys ?? null;
+  const mmStr = String(month).padStart(2, '0');
+  let total = 0;
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const ddStr = String(day).padStart(2, '0');
+    const isoDate = `${year}-${mmStr}-${ddStr}`;
+    if (!isDateInEnrollmentWindow(isoDate)) continue;
+
+    const jsDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+
+    // Deduplicate active schedule slots on this exact date by shiftId (or startTime)
+    const activeSlotsToday = new Map<string, ServerClassSchedule>();
+    for (let i = 0; i < validSchedules.length; i++) {
+      const slot = validSchedules[i];
+      const slotJsDay = normalizeWeekdayToJsDay(Number(slot.weekday), usesVn2To8);
+      if (slotJsDay !== jsDay) continue;
+
+      const slotStart = toIsoDatePrefix(slot.startsOn);
+      const slotEnd = toIsoDatePrefix(slot.endedOn);
+      if (slotStart && slotStart > isoDate) continue;
+      if (slotEnd && slotEnd < isoDate) continue;
+
+      const shiftKey =
+        toIdKey(slot.shiftId) ||
+        (slot.startTime ? `t_${slot.startTime}` : `idx_${i}`);
+      if (!activeSlotsToday.has(shiftKey)) {
+        activeSlotsToday.set(shiftKey, slot);
+      }
+    }
+
+    for (const [shiftKey, slot] of activeSlotsToday.entries()) {
+      if (mathParts && slot.mathTopic && !mathParts.has(String(slot.mathTopic).toUpperCase())) {
+        continue;
+      }
+      if (
+        excluded &&
+        (excluded.has(`${isoDate}|${shiftKey}`) || excluded.has(`${isoDate}|*`))
+      ) {
+        continue;
+      }
+      total += 1;
+    }
+  }
+
+  // Add sessions moved INTO this month from outside this month
+  if (params.movedInDates && params.movedInDates.length > 0) {
+    for (const d of params.movedInDates) {
+      if (d >= from && d <= to && isDateInEnrollmentWindow(d)) {
+        total += 1;
+      }
+    }
+  }
+
+  return total;
+}
+
+/**
+ * Legacy helper kept for backward compatibility (counts class-level sessions in month respecting startsOn/endedOn).
  */
 export function countScheduledSessionsInMonth(
   schedules: ServerClassSchedule[],
   yearMonth: string,
 ): number {
-  if (!schedules || schedules.length === 0) return 0;
-  const activeSlots = schedules
-    .filter((s) => s && s.isActive !== false)
-    .map((s) => Number(s.weekday))
-    .filter((w) => Number.isFinite(w));
-  if (activeSlots.length === 0) return 0;
-
-  const { from, daysInMonth } = getMonthDateBounds(yearMonth);
-  const [year, month] = from.split('-').map(Number);
-
-  // Detect if server uses 1..7 (ISO, where 1=Mon..7=Sun) or 0..6 (JS, where 0=Sun) or 2..8 (VN T2..CN)
-  const usesVn2To8 = activeSlots.some((w) => w === 8) && !activeSlots.some((w) => w === 0 || w === 1);
-
-  const normalizeToJsDay = (w: number): number => {
-    if (usesVn2To8) {
-      return w === 8 ? 0 : w - 1;
-    }
-    if (w === 7) return 0;
-    return ((w % 7) + 7) % 7;
-  };
-
-  const countPerJsDay = new Map<number, number>();
-  for (const weekday of activeSlots) {
-    const jsDay = normalizeToJsDay(weekday);
-    countPerJsDay.set(jsDay, (countPerJsDay.get(jsDay) ?? 0) + 1);
-  }
-
-  let total = 0;
-  for (let day = 1; day <= daysInMonth; day++) {
-    const jsDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-    total += countPerJsDay.get(jsDay) ?? 0;
-  }
-  return total;
-}
-
-/**
- * Extracts per-class session count from `/api/class-sessions/calendar` response if available.
- */
-export function countCalendarSessionsByClass(calendarData: unknown): Map<string, number> {
-  const counts = new Map<string, number>();
-  if (!calendarData || typeof calendarData !== 'object') return counts;
-
-  const visitSession = (item: unknown) => {
-    if (!item || typeof item !== 'object') return;
-    const obj = item as Record<string, unknown>;
-    const classId = toIdKey(obj.classId);
-    const notTaught = Boolean(obj.notTaught || obj.cancelled || obj.isCancelled);
-    const isExtra = Boolean(obj.isExtra);
-    const hasMovedTo = obj.movedTo !== null && obj.movedTo !== undefined && obj.movedTo !== '';
-    if (classId !== null && !notTaught && !isExtra && !hasMovedTo) {
-      counts.set(classId, (counts.get(classId) ?? 0) + 1);
-    }
-  };
-
-  const root = calendarData as Record<string, unknown>;
-  const lists = [root.items, root.sessions, root.days, root.dates, calendarData];
-  for (const candidate of lists) {
-    if (!Array.isArray(candidate)) continue;
-    for (const entry of candidate) {
-      if (!entry || typeof entry !== 'object') continue;
-      const e = entry as Record<string, unknown>;
-      if (Array.isArray(e.sessions)) {
-        for (const s of e.sessions) visitSession(s);
-      } else if (Array.isArray(e.items)) {
-        for (const s of e.items) visitSession(s);
-      } else {
-        visitSession(e);
-      }
-    }
-  }
-
-  return counts;
+  return countSessionsForEnrollmentInMonth({ schedules, yearMonth });
 }
 
 /**

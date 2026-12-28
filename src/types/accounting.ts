@@ -1,5 +1,24 @@
 export type AccountingSubjectKey = 'math' | 'chemistry' | 'physics' | 'english';
 
+export interface AccountingSubjectSlotConfig {
+  key: AccountingSubjectKey;
+  /** Display title used in table header, price label, and Excel E3/H3/K3/N3 */
+  label: string;
+  /** Optional mapped server subjectId (string-normalized) */
+  subjectId: string;
+}
+
+export type AccountingSubjectSlots = Record<AccountingSubjectKey, AccountingSubjectSlotConfig>;
+
+export type AccountingSubjectLabels = Record<AccountingSubjectKey, string>;
+
+export interface AccountingGradeLayout {
+  branchId: string;
+  gradeLevel: string;
+  slots: AccountingSubjectSlots;
+  updatedBy: string;
+}
+
 export interface AccountingBranchConfig {
   branchId: string;
   defaultUnitPrice: number;
@@ -60,4 +79,5 @@ export interface AccountingSyncSummary {
   usedTuitionNotices: boolean;
   usedServerDebts: boolean;
   serverUnitPriceDetected: number | null;
+  overflowSubjects?: string[];
 }

@@ -19,10 +19,13 @@ import {
 import {
   ApiError,
   fetchAcademicYears,
+  fetchCancelledTuitionSessions,
   fetchClassEnrollments,
   fetchClassSchedules,
   fetchClasses,
+  fetchEnrollmentCatchupSchedules,
   fetchMonthlyCalendar,
+  fetchNotTaughtSessions,
   fetchStudentFacets,
   fetchStudentsAllPages,
   fetchSubjects,
@@ -32,7 +35,9 @@ import {
   fetchTuitionVouchers,
   toIdKey,
   type ServerClass,
+  type ServerClassEnrollment,
   type ServerStudentRecord,
+  type ServerSubject,
 } from '../lib/api';
 import {
   exportAccountingToExcel,
@@ -40,17 +45,19 @@ import {
   type AccountingExportInput,
 } from '../lib/accountingExcel';
 import {
-  ACCOUNTING_SUBJECTS,
   DEFAULT_GRADE_OPTIONS,
+  SLOT_KEYS,
+  autoResolveGradeSubjectSlots,
   buildImportedStudentKey,
-  buildSubjectKeyById,
   computeRowAutoTotal,
   computeSubjectAmount,
-  countCalendarSessionsByClass,
-  countScheduledSessionsInMonth,
+  countSessionsForEnrollmentInMonth,
   createBlankLedgerRow,
   createDefaultBranchConfig,
+  createDefaultSubjectSlots,
   extractServerUnitPriceThousand,
+  extractSubjectLabels,
+  formatAccountingListHeading,
   formatMonthHeading,
   formatNumberDisplay,
   formatPhoneClean,
@@ -58,18 +65,22 @@ import {
   getMonthDateBounds,
   getPreviousYearMonth,
   getRowDisplayTotal,
+  isMathServerClass,
   normalizeGradeLevel,
   normalizeNameKey,
+  parseMonthlyCalendarAndExclusions,
   recalculateRowAmounts,
-  resolveAccountingSubjectKey,
+  resolveSubjectToSlot,
   sortLedgerRowsByName,
   toThousandVnd,
 } from '../lib/accountingLogic';
 import {
   getAccountingBranchConfig,
+  getAccountingGradeLayout,
   listAccountingLedgerEntries,
   listAccountingStudentProfiles,
   saveAccountingBranchConfig,
+  saveAccountingGradeLayout,
   saveAccountingLedgerToFirebase,
 } from '../lib/accountingService';
 import { formatDisplayDate, getTodayVietnamDate } from '../lib/reportLogic';
@@ -78,6 +89,7 @@ import type {
   AccountingLedgerRow,
   AccountingStudentProfile,
   AccountingSubjectKey,
+  AccountingSubjectSlots,
   AccountingSyncSummary,
 } from '../types/accounting';
 import type { AuthUser, Branch } from '../types/report';
@@ -115,6 +127,7 @@ export function AccountingView({
   const [yearMonth, setYearMonth] = useState<string>(() => getCurrentYearMonthVietnam());
   const [gradeLevel, setGradeLevel] = useState<string>('12');
   const [branchActiveClasses, setBranchActiveClasses] = useState<ServerClass[]>([]);
+  const [branchSubjects, setBranchSubjects] = useState<ServerSubject[]>([]);
   const [gradeOptions, setGradeOptions] = useState<string[]>(DEFAULT_GRADE_OPTIONS);
   const [gradeClassCounts, setGradeClassCounts] = useState<Record<string, number>>({});
   const [gradeStudentCounts, setGradeStudentCounts] = useState<Record<string, number>>({});
@@ -124,6 +137,11 @@ export function AccountingView({
   const [config, setConfig] = useState<AccountingBranchConfig>(() =>
     createDefaultBranchConfig(selectedBranchId || '1', 100),
   );
+  const [subjectSlots, setSubjectSlots] = useState<AccountingSubjectSlots>(() =>
+    createDefaultSubjectSlots(),
+  );
+  const [hasSavedLayout, setHasSavedLayout] = useState(false);
+  const [layoutDirty, setLayoutDirty] = useState(false);
   const [showPricePanel, setShowPricePanel] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
 
@@ -146,9 +164,15 @@ export function AccountingView({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
+  const [selectedMathClassId, setSelectedMathClassId] = useState<string>('all');
+  const [mathClassRosters, setMathClassRosters] = useState<
+    Record<string, { studentIds: string[]; normNames: string[] }>
+  >({});
+  const [loadingMathRosters, setLoadingMathRosters] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeqRef = useRef(0);
+  const rosterSeqRef = useRef(0);
 
   const selectedBranch = useMemo(
     () => branches.find((b) => b.id === selectedBranchId) ?? null,
@@ -192,6 +216,7 @@ export function AccountingView({
   useEffect(() => {
     if (!selectedBranchId) {
       setBranchActiveClasses([]);
+      setBranchSubjects([]);
       setGradeOptions(DEFAULT_GRADE_OPTIONS);
       setGradeClassCounts({});
       setGradeStudentCounts({});
@@ -205,9 +230,10 @@ export function AccountingView({
 
     (async () => {
       try {
-        const [classesRes, facetsRes] = await Promise.allSettled([
+        const [classesRes, facetsRes, subjectsRes] = await Promise.allSettled([
           fetchActiveBranchClasses(selectedBranchId),
           fetchStudentFacets(selectedBranchId, 'studying'),
+          fetchSubjects(selectedBranchId),
         ]);
         if (!active) return;
 
@@ -223,6 +249,7 @@ export function AccountingView({
 
         const activeClasses = classesRes.status === 'fulfilled' ? classesRes.value : [];
         const facets = facetsRes.status === 'fulfilled' ? facetsRes.value : null;
+        const subjectsList = subjectsRes.status === 'fulfilled' ? subjectsRes.value : [];
 
         const classCounts: Record<string, number> = {};
         const studentCounts: Record<string, number> = {};
@@ -260,6 +287,7 @@ export function AccountingView({
             : DEFAULT_GRADE_OPTIONS;
 
         setBranchActiveClasses(activeClasses);
+        setBranchSubjects(subjectsList);
         setGradeClassCounts(classCounts);
         setGradeStudentCounts(studentCounts);
         setGradeOptions(sortedActiveGrades);
@@ -277,6 +305,15 @@ export function AccountingView({
     };
   }, [selectedBranchId, fetchActiveBranchClasses]);
 
+  const branchSubjectsById = useMemo(() => {
+    const map = new Map<string, ServerSubject>();
+    for (const s of branchSubjects) {
+      const id = toIdKey(s.id);
+      if (id) map.set(id, s);
+    }
+    return map;
+  }, [branchSubjects]);
+
   const selectedGradeClasses = useMemo(() => {
     const targetGrade = normalizeGradeLevel(gradeLevel);
     return branchActiveClasses
@@ -289,12 +326,130 @@ export function AccountingView({
       });
   }, [branchActiveClasses, gradeLevel]);
 
-  // Load saved branch config + reusable student profiles + monthly ledger from Firebase
+  const mathClassesForGrade = useMemo(
+    () => selectedGradeClasses.filter((cls) => isMathServerClass(cls, branchSubjectsById)),
+    [selectedGradeClasses, branchSubjectsById],
+  );
+
+  const supplementaryClassesForGrade = useMemo(
+    () => selectedGradeClasses.filter((cls) => !isMathServerClass(cls, branchSubjectsById)),
+    [selectedGradeClasses, branchSubjectsById],
+  );
+
+  const selectedMathClass = useMemo(
+    () =>
+      selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__'
+        ? mathClassesForGrade.find((cls) => toIdKey(cls.id) === selectedMathClassId) ?? null
+        : null,
+    [mathClassesForGrade, selectedMathClassId],
+  );
+
+  const activeClassFilterLabel = useMemo(() => {
+    if (selectedMathClass) return selectedMathClass.name;
+    if (selectedMathClassId === '__non_math__') return `Khối ${gradeLevel} (Môn phụ)`;
+    return undefined;
+  }, [selectedMathClass, selectedMathClassId, gradeLevel]);
+
+  // Reset Math class filter whenever branch or grade changes
+  useEffect(() => {
+    setSelectedMathClassId('all');
+  }, [selectedBranchId, gradeLevel]);
+
+  const mathClassesKey = useMemo(
+    () => mathClassesForGrade.map((c) => toIdKey(c.id) || '').filter(Boolean).join(','),
+    [mathClassesForGrade],
+  );
+
+  // Load student rosters of all Math classes in the selected grade so filtering works even before server sync
+  useEffect(() => {
+    const classIds = mathClassesKey ? mathClassesKey.split(',') : [];
+    if (!selectedBranchId || classIds.length === 0) {
+      setMathClassRosters({});
+      setLoadingMathRosters(false);
+      return;
+    }
+
+    const reqId = ++rosterSeqRef.current;
+    setLoadingMathRosters(true);
+    const { from, to } = getMonthDateBounds(yearMonth);
+
+    (async () => {
+      try {
+        const nextRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+        await Promise.all(
+          classIds.map(async (clsKey) => {
+            try {
+              const enrollments = await fetchClassEnrollments(selectedBranchId, clsKey, 'current');
+              const idSet = new Set<string>();
+              const nameSet = new Set<string>();
+              for (const enr of enrollments) {
+                if (!enr) continue;
+                const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
+                const end = enr.endedOn ? String(enr.endedOn).slice(0, 10) : '';
+                if (start && start > to) continue;
+                if (end && end < from) continue;
+                const stId = toIdKey(enr.studentId ?? enr.student?.id);
+                if (stId) idSet.add(stId);
+                const fullName = (enr.fullName || enr.studentName || enr.student?.fullName || '').trim();
+                if (fullName) nameSet.add(normalizeNameKey(fullName));
+              }
+              nextRosters[clsKey] = {
+                studentIds: Array.from(idSet),
+                normNames: Array.from(nameSet),
+              };
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 401) throw err;
+            }
+          }),
+        );
+        if (reqId !== rosterSeqRef.current) return;
+        setMathClassRosters(nextRosters);
+      } catch {
+        // Handled globally for 401 or ignored silently for non-fatal roster load issues
+      } finally {
+        if (reqId === rosterSeqRef.current) {
+          setLoadingMathRosters(false);
+        }
+      }
+    })();
+  }, [selectedBranchId, yearMonth, mathClassesKey]);
+
+  const availableSubjectOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    for (const s of branchSubjects) {
+      const id = toIdKey(s.id);
+      const name = (s.name || '').trim();
+      if (id && name) map.set(id, { id, name });
+    }
+    for (const cls of selectedGradeClasses) {
+      const id = toIdKey(cls.subjectId);
+      const name = (cls.subjectName || '').trim();
+      if (id && name && !map.has(id)) {
+        map.set(id, { id, name });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  }, [branchSubjects, selectedGradeClasses]);
+
+  // Auto-resolve subject column names from active grade classes whenever no custom layout was saved for this grade
+  useEffect(() => {
+    if (hasSavedLayout || layoutDirty || selectedGradeClasses.length === 0) return;
+    const { slots } = autoResolveGradeSubjectSlots({
+      gradeClasses: selectedGradeClasses,
+      subjects: branchSubjects,
+      hasSavedLayout: false,
+    });
+    setSubjectSlots(slots);
+  }, [selectedGradeClasses, branchSubjects, hasSavedLayout, layoutDirty]);
+
+  // Load saved branch config + grade subject layout + reusable student profiles + monthly ledger from Firebase
   const loadFromFirebase = useCallback(async () => {
     if (!selectedBranchId || !yearMonth || !gradeLevel) {
       setRows([]);
       setRemovedKeys([]);
       setHasUnsavedChanges(false);
+      setHasSavedLayout(false);
+      setLayoutDirty(false);
       return;
     }
 
@@ -304,8 +459,9 @@ export function AccountingView({
     setStatusMessage(null);
 
     try {
-      const [savedConfig, savedProfiles, savedEntries] = await Promise.all([
+      const [savedConfig, savedLayout, savedProfiles, savedEntries] = await Promise.all([
         getAccountingBranchConfig(selectedBranchId),
+        getAccountingGradeLayout(selectedBranchId, gradeLevel),
         listAccountingStudentProfiles(selectedBranchId),
         listAccountingLedgerEntries(selectedBranchId, yearMonth, gradeLevel),
       ]);
@@ -316,6 +472,15 @@ export function AccountingView({
       } else {
         setConfig(createDefaultBranchConfig(selectedBranchId, 100));
       }
+
+      if (savedLayout) {
+        setSubjectSlots(savedLayout.slots);
+        setHasSavedLayout(true);
+      } else {
+        setSubjectSlots(createDefaultSubjectSlots());
+        setHasSavedLayout(false);
+      }
+      setLayoutDirty(false);
 
       const nextProfileMap = new Map<string, AccountingStudentProfile>();
       for (const p of savedProfiles) {
@@ -341,24 +506,102 @@ export function AccountingView({
     void loadFromFirebase();
   }, [loadFromFirebase]);
 
-  // Sync export data up to App header CTA
+  const subjectLabels = useMemo(() => extractSubjectLabels(subjectSlots), [subjectSlots]);
+
+  const rosterLookup = useMemo(() => {
+    const byClassId = new Map<string, { studentIds: Set<string>; normNames: Set<string> }>();
+    const allIds = new Set<string>();
+    const allNames = new Set<string>();
+
+    for (const [clsKey, roster] of Object.entries(mathClassRosters)) {
+      const idSet = new Set(roster.studentIds);
+      const nameSet = new Set(roster.normNames);
+      byClassId.set(clsKey, { studentIds: idSet, normNames: nameSet });
+      for (const id of idSet) allIds.add(id);
+      for (const nm of nameSet) allNames.add(nm);
+    }
+
+    return {
+      byClassId,
+      all: { studentIds: allIds, normNames: allNames },
+    };
+  }, [mathClassRosters]);
+
+  const matchesRoster = useCallback(
+    (
+      row: AccountingLedgerRow,
+      roster: { studentIds: Set<string>; normNames: Set<string> } | undefined,
+    ): boolean => {
+      if (!roster) return false;
+      if (roster.studentIds.has(row.studentKey)) return true;
+      const norm = normalizeNameKey(row.fullName);
+      return Boolean(norm && roster.normNames.has(norm));
+    },
+    [],
+  );
+
+  const mathClassRowCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const cls of mathClassesForGrade) {
+      const clsKey = toIdKey(cls.id);
+      if (!clsKey) continue;
+      const roster = rosterLookup.byClassId.get(clsKey);
+      if (rows.length > 0 && roster) {
+        counts[clsKey] = rows.filter((r) => matchesRoster(r, roster)).length;
+      } else if (roster) {
+        counts[clsKey] = roster.studentIds.size;
+      } else {
+        counts[clsKey] = typeof cls.assignedStudentCount === 'number' ? cls.assignedStudentCount : 0;
+      }
+    }
+    return counts;
+  }, [mathClassesForGrade, rosterLookup, rows, matchesRoster]);
+
+  const nonMathRowCount = useMemo(() => {
+    if (rows.length === 0 || mathClassesForGrade.length === 0) return 0;
+    return rows.filter((r) => !matchesRoster(r, rosterLookup.all)).length;
+  }, [rows, mathClassesForGrade.length, rosterLookup.all, matchesRoster]);
+
+  // Scope rows to the selected Math class as root (keeping all supplementary subjects for each student)
+  const classScopedRows = useMemo(() => {
+    if (selectedMathClassId === 'all') return rows;
+    if (selectedMathClassId === '__non_math__') {
+      return rows.filter((r) => !matchesRoster(r, rosterLookup.all));
+    }
+    const roster = rosterLookup.byClassId.get(selectedMathClassId);
+    if (!roster) return [];
+    return rows.filter((r) => matchesRoster(r, roster));
+  }, [rows, selectedMathClassId, rosterLookup, matchesRoster]);
+
+  // Sync export data up to App header CTA (respects active Math class filter)
   const exportPayload = useMemo<AccountingExportInput | null>(() => {
-    if (!selectedBranchId || rows.length === 0) return null;
+    if (!selectedBranchId || classScopedRows.length === 0) return null;
     return {
       branchName: selectedBranch?.name ?? '',
       gradeLevel,
       yearMonth,
-      rows,
+      rows: classScopedRows,
       highlightMissingPhone: config.highlightMissingPhone,
+      subjectLabels,
+      classFilterLabel: activeClassFilterLabel,
     };
-  }, [selectedBranchId, selectedBranch, gradeLevel, yearMonth, rows, config.highlightMissingPhone]);
+  }, [
+    selectedBranchId,
+    selectedBranch,
+    gradeLevel,
+    yearMonth,
+    classScopedRows,
+    config.highlightMissingPhone,
+    subjectLabels,
+    activeClassFilterLabel,
+  ]);
 
   useEffect(() => {
     onExportDataChange(exportPayload);
     return () => onExportDataChange(null);
   }, [exportPayload, onExportDataChange]);
 
-  // Extract data directly from Việt Bắc server (students, subjects, classes, schedules, tuition)
+  // Extract data directly from Việt Bắc server (students, subjects, classes, exact schedules, catchup, not-taught, tuition)
   const handleSyncFromServer = async () => {
     if (!selectedBranchId || syncingServer) return;
     setSyncingServer(true);
@@ -393,17 +636,19 @@ export function AccountingView({
       const allStudents = studentsRes.status === 'fulfilled' ? studentsRes.value : [];
       const facets = facetsRes.status === 'fulfilled' ? facetsRes.value : null;
 
-      const [settingsRes, noticesRes, debtsRes, vouchersRes] = await Promise.allSettled([
+      const [settingsRes, noticesRes, debtsRes, vouchersRes, cancelledRes] = await Promise.allSettled([
         fetchTuitionSettings(selectedBranchId),
         fetchTuitionNotices(selectedBranchId, yearMonth),
         fetchTuitionDebts(selectedBranchId),
         fetchTuitionVouchers(selectedBranchId, yearMonth),
+        fetchCancelledTuitionSessions(selectedBranchId, yearMonth),
       ]);
 
       const serverTuitionSettings = settingsRes.status === 'fulfilled' ? settingsRes.value : null;
-      const tuitionNotices = noticesRes.status === 'fulfilled' ? noticesRes.value : [];
+      const rawTuitionNotices = noticesRes.status === 'fulfilled' ? noticesRes.value : [];
       const tuitionDebts = debtsRes.status === 'fulfilled' ? debtsRes.value : [];
       const tuitionVouchers = vouchersRes.status === 'fulfilled' ? vouchersRes.value : [];
+      const cancelledTuitionSessions = cancelledRes.status === 'fulfilled' ? cancelledRes.value : [];
 
       // Update available grade options strictly from active branch classes
       const classCounts: Record<string, number> = {};
@@ -447,34 +692,113 @@ export function AccountingView({
           : DEFAULT_GRADE_OPTIONS;
 
       setBranchActiveClasses(allClasses);
+      setBranchSubjects(subjects);
       setGradeStudentCounts(studentCounts);
       setGradeClassCounts(classCounts);
       setGradeOptions(sortedGrades);
 
-      // Map subject IDs strictly using server subject catalog (string-normalized keys)
-      const subjectKeyById = buildSubjectKeyById(subjects);
-
-      const resolveClassSubject = (cls: ServerClass): AccountingSubjectKey | null => {
-        const subjIdKey = toIdKey(cls.subjectId);
-        if (subjIdKey && subjectKeyById.has(subjIdKey)) {
-          return subjectKeyById.get(subjIdKey) ?? null;
-        }
-        return resolveAccountingSubjectKey(cls.subjectName, cls.subjectCode);
-      };
-
-      const targetGrade = normalizeGradeLevel(gradeLevel);
-
-      // Collect ALL active classes for the selected grade (for full enrollment discovery)
-      const allGradeClasses = allClasses.filter(
-        (cls) => normalizeGradeLevel(cls.gradeLevel) === targetGrade,
-      );
-      const gradeClasses = allGradeClasses.filter((cls) => resolveClassSubject(cls) !== null);
+      const subjectsById = new Map<string, ServerSubject>();
+      for (const s of subjects) {
+        const idKey = toIdKey(s.id);
+        if (idKey) subjectsById.set(idKey, s);
+      }
 
       const classById = new Map<string, ServerClass>();
       for (const cls of allClasses) {
         const cKey = toIdKey(cls.id);
         if (cKey) classById.set(cKey, cls);
       }
+
+      const targetGrade = normalizeGradeLevel(gradeLevel);
+
+      // Deduplicate tuition notices per student: skip VOID, prefer ISSUED over DRAFT
+      const activeNoticeByStudent = new Map<string, (typeof rawTuitionNotices)[number]>();
+      for (const notice of rawTuitionNotices) {
+        if (!notice) continue;
+        const st = String(notice.status ?? '').toUpperCase();
+        if (st === 'VOID') continue;
+        const studentKey = toIdKey(notice.studentId ?? notice.student?.id);
+        if (!studentKey) continue;
+        const existing = activeNoticeByStudent.get(studentKey);
+        if (!existing) {
+          activeNoticeByStudent.set(studentKey, notice);
+        } else {
+          const existingStatus = String(existing.status ?? '').toUpperCase();
+          if (st === 'ISSUED' && existingStatus !== 'ISSUED') {
+            activeNoticeByStudent.set(studentKey, notice);
+          }
+        }
+      }
+
+      // Collect ALL active classes for the selected grade
+      const allGradeClasses = allClasses.filter(
+        (cls) => normalizeGradeLevel(cls.gradeLevel) === targetGrade,
+      );
+
+      // Also inspect subjects mentioned in notices of students belonging to targetGrade
+      const gradeStudentIdsByProfile = new Set<string>();
+      for (const st of allStudents) {
+        const idKey = toIdKey(st.id);
+        if (idKey && normalizeGradeLevel(st.gradeLevel) === targetGrade) {
+          gradeStudentIdsByProfile.add(idKey);
+        }
+      }
+      const extraNoticeSubjects: Array<{
+        subjectId?: string | number | null;
+        subjectName?: string | null;
+        weight?: number;
+      }> = [];
+      for (const [stKey, notice] of activeNoticeByStudent.entries()) {
+        const nGrade = normalizeGradeLevel(notice.gradeLevel ?? notice.student?.gradeLevel);
+        if (nGrade !== targetGrade && !gradeStudentIdsByProfile.has(stKey)) continue;
+        const lines = Array.isArray(notice.lines)
+          ? notice.lines
+          : Array.isArray(notice.items)
+            ? notice.items
+            : [];
+        for (const line of lines) {
+          if (line.subjectId || line.subjectName) {
+            extraNoticeSubjects.push({
+              subjectId: line.subjectId,
+              subjectName: line.subjectName,
+              weight: 1,
+            });
+          }
+        }
+      }
+
+      // Dynamically map all subjects taught in this grade into the 4 accounting columns
+      // (auto-renaming unused default slots to Ngữ Văn, KHTN, Sinh học, Tiếng Việt, etc.)
+      const { slots: effectiveSlots, overflowSubjects } = autoResolveGradeSubjectSlots({
+        gradeClasses: allGradeClasses,
+        subjects,
+        extraSubjects: extraNoticeSubjects,
+        existingSlots: subjectSlots,
+        hasSavedLayout: hasSavedLayout || layoutDirty,
+      });
+
+      const slotsChanged = SLOT_KEYS.some(
+        (k) =>
+          effectiveSlots[k].label !== subjectSlots[k].label ||
+          effectiveSlots[k].subjectId !== subjectSlots[k].subjectId,
+      );
+      if (slotsChanged) {
+        setSubjectSlots(effectiveSlots);
+        setLayoutDirty(true);
+      }
+
+      const resolveClassSubject = (cls: ServerClass): AccountingSubjectKey | null =>
+        resolveSubjectToSlot(
+          {
+            subjectId: cls.subjectId,
+            subjectName: cls.subjectName,
+            subjectCode: cls.subjectCode,
+          },
+          effectiveSlots,
+          subjectsById,
+        );
+
+      const gradeClasses = allGradeClasses.filter((cls) => resolveClassSubject(cls) !== null);
 
       // Apply detected server unit price if user hasn't saved custom config yet
       const detectedPrice = extractServerUnitPriceThousand(serverTuitionSettings);
@@ -491,88 +815,168 @@ export function AccountingView({
         setConfig(effectiveConfig);
       }
 
-      // Count monthly scheduled sessions per class via calendar + class schedules + mainSchedule fallback
-      const classIds = gradeClasses.map((c) => c.id);
-      let calendarCounts = new Map<string, number>();
-      if (classIds.length > 0) {
-        try {
-          const cal = await fetchMonthlyCalendar(selectedBranchId, from, to, classIds);
-          calendarCounts = countCalendarSessionsByClass(cal);
-        } catch {
-          // Fallback to weekly schedules below
-        }
-      }
+      // Fetch detail calendar + not-taught sessions for exact monthly session subtraction
+      const allGradeClassIds = allGradeClasses.map((c) => c.id);
+      const [calendarRes, notTaughtRes] =
+        allGradeClassIds.length > 0
+          ? await Promise.allSettled([
+              fetchMonthlyCalendar(selectedBranchId, from, to, allGradeClassIds, 'detail'),
+              fetchNotTaughtSessions(selectedBranchId, from, to, allGradeClassIds),
+            ])
+          : [
+              { status: 'fulfilled' as const, value: null },
+              { status: 'fulfilled' as const, value: [] },
+            ];
 
-      // Fetch schedules & current enrollments for all classes of this grade in parallel
-      const classSessionCounts = new Map<string, number>();
+      const { excludedByClass, movedInDatesByClass, calendarMainSessionsByClass } =
+        parseMonthlyCalendarAndExclusions({
+          calendarDetail: calendarRes.status === 'fulfilled' ? calendarRes.value : null,
+          notTaughtSessions: notTaughtRes.status === 'fulfilled' ? notTaughtRes.value : [],
+          cancelledTuitionSessions,
+          monthFrom: from,
+          monthTo: to,
+        });
+
+      // Fetch schedules & enrollments for ALL classes of this grade in parallel
+      const classDefaultSessionCounts = new Map<string, number>();
+      const classSchedulesById = new Map<string, ReturnType<typeof Array.prototype.slice>>();
       const enrolledStudentSubjects = new Map<string, Set<AccountingSubjectKey>>();
       const enrolledStudentClassSessions = new Map<string, Partial<Record<AccountingSubjectKey, number>>>();
       const enrolledNameFallback = new Map<string, string>();
       const enrolledAnyGradeStudentIds = new Set<string>();
+      const syncedMathRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+
+      const isEnrollmentActiveInMonth = (enr: ServerClassEnrollment): boolean => {
+        const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
+        const end = enr.endedOn ? String(enr.endedOn).slice(0, 10) : '';
+        if (start && start > to) return false;
+        if (end && end < from) return false;
+        return true;
+      };
 
       await Promise.all(
         allGradeClasses.map(async (cls) => {
           const clsKey = toIdKey(cls.id);
           if (!clsKey) return;
           const subjectKey = resolveClassSubject(cls);
+          const isCatchupClass = String(cls.type ?? '').toUpperCase() === 'CATCHUP';
 
           const [schedRes, enrollRes] = await Promise.allSettled([
-            subjectKey ? fetchClassSchedules(selectedBranchId, cls.id) : Promise.resolve([]),
+            subjectKey && !isCatchupClass
+              ? fetchClassSchedules(selectedBranchId, cls.id)
+              : Promise.resolve([]),
             fetchClassEnrollments(selectedBranchId, cls.id, 'current'),
           ]);
 
-          let sessionsCount = 0;
-          if (subjectKey) {
-            sessionsCount = calendarCounts.get(clsKey) ?? 0;
-            if (sessionsCount === 0 && schedRes.status === 'fulfilled') {
-              sessionsCount = countScheduledSessionsInMonth(schedRes.value, yearMonth);
-            }
-            if (sessionsCount === 0 && Array.isArray(cls.mainSchedule) && cls.mainSchedule.length > 0) {
-              sessionsCount = countScheduledSessionsInMonth(cls.mainSchedule, yearMonth);
-            }
-            classSessionCounts.set(clsKey, sessionsCount);
+          const classSchedules =
+            schedRes.status === 'fulfilled' && schedRes.value.length > 0
+              ? schedRes.value
+              : Array.isArray(cls.mainSchedule)
+                ? cls.mainSchedule
+                : [];
+          classSchedulesById.set(clsKey, classSchedules);
+
+          const excludedForClass = excludedByClass.get(clsKey) ?? null;
+          const movedInForClass = movedInDatesByClass.get(clsKey) ?? null;
+          const fallbackCalForClass = calendarMainSessionsByClass.get(clsKey) ?? null;
+
+          if (subjectKey && !isCatchupClass) {
+            const defaultCount = countSessionsForEnrollmentInMonth({
+              schedules: classSchedules,
+              yearMonth,
+              excludedKeys: excludedForClass,
+              movedInDates: movedInForClass,
+              fallbackCalendarSessions: fallbackCalForClass,
+            });
+            classDefaultSessionCounts.set(clsKey, defaultCount);
           }
 
-          if (enrollRes.status === 'fulfilled') {
-            for (const enr of enrollRes.value) {
-              if (!enr) continue;
-              const studentKey = toIdKey(enr.studentId ?? enr.student?.id);
-              if (!studentKey) continue;
-              if (enr.endedOn) continue;
+          if (enrollRes.status !== 'fulfilled') return;
+          const activeEnrollments = enrollRes.value.filter(
+            (enr) => enr && isEnrollmentActiveInMonth(enr),
+          );
 
-              enrolledAnyGradeStudentIds.add(studentKey);
+          // For CATCHUP classes, each enrollment has its own individual timetable
+          const catchupSchedulesByEnrollmentId = new Map<string, typeof classSchedules>();
+          if (subjectKey && isCatchupClass && activeEnrollments.length > 0) {
+            await Promise.all(
+              activeEnrollments.map(async (enr) => {
+                const enrIdKey = toIdKey(enr.id);
+                if (!enrIdKey || !enr.id) return;
+                try {
+                  const cs = await fetchEnrollmentCatchupSchedules(selectedBranchId, enr.id);
+                  catchupSchedulesByEnrollmentId.set(enrIdKey, cs);
+                } catch {
+                  // Ignore per-enrollment catchup failure
+                }
+              }),
+            );
+          }
 
-              if (subjectKey) {
-                const set = enrolledStudentSubjects.get(studentKey) ?? new Set<AccountingSubjectKey>();
-                set.add(subjectKey);
-                enrolledStudentSubjects.set(studentKey, set);
+          const isThisMathClass = isMathServerClass(cls, subjectsById);
+          const mathRosterIds = isThisMathClass ? new Set<string>() : null;
+          const mathRosterNames = isThisMathClass ? new Set<string>() : null;
 
-                const perSub = enrolledStudentClassSessions.get(studentKey) ?? {};
-                perSub[subjectKey] = (perSub[subjectKey] ?? 0) + sessionsCount;
-                enrolledStudentClassSessions.set(studentKey, perSub);
-              }
+          for (const enr of activeEnrollments) {
+            const studentKey = toIdKey(enr.studentId ?? enr.student?.id);
+            if (!studentKey) continue;
 
-              const name = (enr.fullName || enr.studentName || enr.student?.fullName || '').trim();
-              if (name) {
-                enrolledNameFallback.set(studentKey, name);
-              }
+            enrolledAnyGradeStudentIds.add(studentKey);
+
+            const name = (enr.fullName || enr.studentName || enr.student?.fullName || '').trim();
+            if (name) {
+              enrolledNameFallback.set(studentKey, name);
             }
+
+            if (mathRosterIds && mathRosterNames) {
+              mathRosterIds.add(studentKey);
+              if (name) mathRosterNames.add(normalizeNameKey(name));
+            }
+
+            if (subjectKey) {
+              const set = enrolledStudentSubjects.get(studentKey) ?? new Set<AccountingSubjectKey>();
+              set.add(subjectKey);
+              enrolledStudentSubjects.set(studentKey, set);
+
+              const enrIdKey = toIdKey(enr.id);
+              const schedulesForStudent = isCatchupClass
+                ? (enrIdKey ? catchupSchedulesByEnrollmentId.get(enrIdKey) ?? [] : [])
+                : classSchedules;
+
+              const studentSessions = countSessionsForEnrollmentInMonth({
+                schedules: schedulesForStudent,
+                yearMonth,
+                enrollment: enr,
+                excludedKeys: excludedForClass,
+                movedInDates: movedInForClass,
+                fallbackCalendarSessions: isCatchupClass ? null : fallbackCalForClass,
+              });
+
+              const perSub = enrolledStudentClassSessions.get(studentKey) ?? {};
+              perSub[subjectKey] = (perSub[subjectKey] ?? 0) + studentSessions;
+              enrolledStudentClassSessions.set(studentKey, perSub);
+            }
+          }
+
+          if (mathRosterIds && mathRosterNames) {
+            syncedMathRosters[clsKey] = {
+              studentIds: Array.from(mathRosterIds),
+              normNames: Array.from(mathRosterNames),
+            };
           }
         }),
       );
 
-      // Index tuition notices (planned sessions per student per subject + previousBalance)
+      setMathClassRosters(syncedMathRosters);
+
+      // Index non-VOID tuition notices (planned sessions per student per dynamic subject slot + previousBalance)
       const noticeSessionsByStudent = new Map<
         string,
         Partial<Record<AccountingSubjectKey, { sessions: number; amount: number }>>
       >();
       const noticePreviousBalanceByStudent = new Map<string, number>();
 
-      for (const notice of tuitionNotices) {
-        if (!notice) continue;
-        const studentKey = toIdKey(notice.studentId ?? notice.student?.id);
-        if (!studentKey) continue;
-
+      for (const [studentKey, notice] of activeNoticeByStudent.entries()) {
         if (typeof notice.previousBalance === 'number' && notice.previousBalance > 0) {
           noticePreviousBalanceByStudent.set(studentKey, toThousandVnd(notice.previousBalance));
         }
@@ -582,16 +986,21 @@ export function AccountingView({
           : Array.isArray(notice.items)
             ? notice.items
             : [];
-        const mapForStudent = noticeSessionsByStudent.get(studentKey) ?? {};
+        const mapForStudent: Partial<Record<AccountingSubjectKey, { sessions: number; amount: number }>> = {};
 
         for (const line of lines) {
-          const lineSubId = toIdKey(line.subjectId);
           const lineClassId = toIdKey(line.classId);
           const lineClass = lineClassId ? classById.get(lineClassId) : undefined;
           const subjectKey =
-            (lineSubId ? subjectKeyById.get(lineSubId) : null) ??
-            resolveAccountingSubjectKey(line.subjectName) ??
-            (lineClass ? resolveClassSubject(lineClass) : null);
+            resolveSubjectToSlot(
+              {
+                subjectId: line.subjectId ?? lineClass?.subjectId,
+                subjectName: line.subjectName ?? lineClass?.subjectName,
+                subjectCode: lineClass?.subjectCode,
+              },
+              effectiveSlots,
+              subjectsById,
+            );
           if (!subjectKey) continue;
 
           const sess =
@@ -618,12 +1027,16 @@ export function AccountingView({
         if (Object.keys(mapForStudent).length === 0 && Array.isArray(notice.classes)) {
           for (const nc of notice.classes) {
             const ncClassId = toIdKey(nc.classId);
-            const ncSubId = toIdKey(nc.subjectId);
             const cls = ncClassId ? classById.get(ncClassId) : undefined;
-            const subjectKey =
-              (ncSubId ? subjectKeyById.get(ncSubId) : null) ??
-              resolveAccountingSubjectKey(nc.subjectName) ??
-              (cls ? resolveClassSubject(cls) : null);
+            const subjectKey = resolveSubjectToSlot(
+              {
+                subjectId: nc.subjectId ?? cls?.subjectId,
+                subjectName: nc.subjectName ?? cls?.subjectName,
+                subjectCode: cls?.subjectCode,
+              },
+              effectiveSlots,
+              subjectsById,
+            );
             if (!subjectKey) continue;
             const sess = typeof nc.sessions === 'number' ? nc.sessions : 0;
             if (sess > 0) {
@@ -638,7 +1051,7 @@ export function AccountingView({
         }
       }
 
-      // Index debts from server
+      // Index debts from server mapped to dynamic subject slots
       const debtByStudent = new Map<
         string,
         { total: number; bySubject: Partial<Record<AccountingSubjectKey, number>> }
@@ -653,19 +1066,21 @@ export function AccountingView({
 
         if (Array.isArray(debt.bySubject)) {
           for (const sub of debt.bySubject) {
-            const subIdKey = toIdKey(sub.subjectId);
-            const subKey =
-              (subIdKey ? subjectKeyById.get(subIdKey) : null) ??
-              resolveAccountingSubjectKey(sub.subjectName);
+            const subKey = resolveSubjectToSlot(
+              { subjectId: sub.subjectId, subjectName: sub.subjectName },
+              effectiveSlots,
+              subjectsById,
+            );
             if (!subKey) continue;
             entry.bySubject[subKey] =
               (entry.bySubject[subKey] ?? 0) + toThousandVnd(sub.debt ?? sub.amount ?? 0);
           }
         } else if (debt.subjectId || debt.subjectName) {
-          const subIdKey = toIdKey(debt.subjectId);
-          const subKey =
-            (subIdKey ? subjectKeyById.get(subIdKey) : null) ??
-            resolveAccountingSubjectKey(debt.subjectName);
+          const subKey = resolveSubjectToSlot(
+            { subjectId: debt.subjectId, subjectName: debt.subjectName },
+            effectiveSlots,
+            subjectsById,
+          );
           if (subKey) {
             entry.bySubject[subKey] = (entry.bySubject[subKey] ?? 0) + toThousandVnd(rawTotal);
           }
@@ -713,18 +1128,34 @@ export function AccountingView({
         const perSub: Partial<Record<AccountingSubjectKey, number>> = {};
         const inlineList = [...(st.enrollments || []), ...(st.classes || [])];
         for (const item of inlineList) {
-          if ('endedOn' in item && item.endedOn) continue;
+          const endStr = 'endedOn' in item && item.endedOn ? String(item.endedOn).slice(0, 10) : '';
+          const startStr = 'startsOn' in item && item.startsOn ? String(item.startsOn).slice(0, 10) : '';
+          if (endStr && endStr < from) continue;
+          if (startStr && startStr > to) continue;
+
           const cKey = toIdKey(item.classId ?? ('id' in item ? item.id : undefined));
-          const subIdKey = toIdKey(item.subjectId);
           const cls = cKey ? classById.get(cKey) : undefined;
-          const subKey =
-            (subIdKey ? subjectKeyById.get(subIdKey) : null) ??
-            resolveAccountingSubjectKey(item.subjectName) ??
-            (cls ? resolveClassSubject(cls) : null);
+          const subKey = resolveSubjectToSlot(
+            {
+              subjectId: item.subjectId ?? cls?.subjectId,
+              subjectName: item.subjectName ?? cls?.subjectName,
+              subjectCode: cls?.subjectCode,
+            },
+            effectiveSlots,
+            subjectsById,
+          );
           if (!subKey) continue;
-          let sess = cKey ? classSessionCounts.get(cKey) ?? 0 : 0;
-          if (sess === 0 && cls && Array.isArray(cls.mainSchedule) && cls.mainSchedule.length > 0) {
-            sess = countScheduledSessionsInMonth(cls.mainSchedule, yearMonth);
+          let sess = cKey ? classDefaultSessionCounts.get(cKey) ?? 0 : 0;
+          if (sess === 0 && cls) {
+            const scheds = (cKey ? classSchedulesById.get(cKey) : null) ?? cls.mainSchedule ?? [];
+            sess = countSessionsForEnrollmentInMonth({
+              schedules: scheds,
+              yearMonth,
+              enrollment: { startsOn: startStr || null, endedOn: endStr || null },
+              excludedKeys: cKey ? excludedByClass.get(cKey) : null,
+              movedInDates: cKey ? movedInDatesByClass.get(cKey) : null,
+              fallbackCalendarSessions: cKey ? calendarMainSessionsByClass.get(cKey) : null,
+            });
           }
           perSub[subKey] = (perSub[subKey] ?? 0) + sess;
         }
@@ -748,7 +1179,6 @@ export function AccountingView({
       }
 
       const mergedByKey = new Map<string, AccountingLedgerRow>();
-      // Keep existing manual/imported rows first
       for (const r of rows) {
         mergedByKey.set(r.studentKey, r);
       }
@@ -767,7 +1197,6 @@ export function AccountingView({
         const key = studentKey;
         const normName = normalizeNameKey(fullName);
 
-        // If an imported row with the same name already exists, upgrade it in place
         const existingRow = existingByKey.get(key) ?? existingByNormName.get(normName);
         const savedProfile = profilesMap.get(key) ?? profileByNormName.get(normName);
 
@@ -793,6 +1222,10 @@ export function AccountingView({
 
         const noticeInfo = noticeSessionsByStudent.get(studentKey);
         const classInfo = enrolledStudentClassSessions.get(studentKey);
+        const hasAuthoritativeServerData =
+          Boolean(noticeInfo) ||
+          Boolean(classInfo) ||
+          enrolledAnyGradeStudentIds.has(studentKey);
 
         const resolveSubjectValues = (
           subKey: AccountingSubjectKey,
@@ -801,12 +1234,9 @@ export function AccountingView({
           price: number,
         ): { sessions: number; amount: number } => {
           const fromNotice = noticeInfo?.[subKey];
-          if (fromNotice && (fromNotice.sessions > 0 || fromNotice.amount > 0)) {
+          if (fromNotice && fromNotice.sessions > 0) {
             const sessions = fromNotice.sessions;
-            const amount =
-              fromNotice.amount > 0
-                ? fromNotice.amount
-                : computeSubjectAmount(sessions, price, base.note);
+            const amount = computeSubjectAmount(sessions, price, base.note);
             return { sessions, amount };
           }
           const fromSchedule = classInfo?.[subKey] ?? 0;
@@ -815,6 +1245,9 @@ export function AccountingView({
               sessions: fromSchedule,
               amount: computeSubjectAmount(fromSchedule, price, base.note),
             };
+          }
+          if (hasAuthoritativeServerData) {
+            return { sessions: 0, amount: 0 };
           }
           return { sessions: currentSessions, amount: currentAmount };
         };
@@ -909,8 +1342,10 @@ export function AccountingView({
         usedTuitionNotices: noticeSessionsByStudent.size > 0,
         usedServerDebts: debtByStudent.size > 0 || noticePreviousBalanceByStudent.size > 0,
         serverUnitPriceDetected: detectedPrice,
+        overflowSubjects,
       });
 
+      const slotNamesSummary = SLOT_KEYS.map((k) => effectiveSlots[k].label).join(', ');
       if (allTargetStudentIds.size === 0) {
         const activeGradesList = sortedGrades
           .filter((g) => (studentCounts[g] ?? 0) > 0 || (classCounts[g] ?? 0) > 0)
@@ -922,7 +1357,15 @@ export function AccountingView({
         );
       } else {
         setStatusMessage(
-          `Đã đồng bộ ${allTargetStudentIds.size} học sinh khối ${gradeLevel} từ ${gradeClasses.length} lớp trên máy chủ Việt Bắc. Hãy kiểm tra lại và bấm "Lưu sổ lên Firebase".`,
+          `Đã đồng bộ ${allTargetStudentIds.size} học sinh khối ${gradeLevel} từ ${gradeClasses.length}/${allGradeClasses.length} lớp (${slotNamesSummary}).${
+            activeClassFilterLabel
+              ? ` Đang lọc theo lớp gốc ${activeClassFilterLabel} (các môn phụ tự bổ sung vào bảng).`
+              : ''
+          }${
+            overflowSubjects.length > 0
+              ? ` Khối này có thêm môn ngoài 4 cột: ${overflowSubjects.join(', ')} (có thể đổi cột trong "Môn học & Đơn giá").`
+              : ''
+          }`,
         );
       }
     } catch (err) {
@@ -1027,7 +1470,20 @@ export function AccountingView({
     setStatusMessage(null);
 
     try {
-      const imported = await importAccountingFromExcel(file, config);
+      const { rows: imported, subjectLabels: importedLabels } = await importAccountingFromExcel(
+        file,
+        config,
+      );
+      if (importedLabels) {
+        setSubjectSlots((prev) => ({
+          math: { ...prev.math, label: importedLabels.math || prev.math.label },
+          chemistry: { ...prev.chemistry, label: importedLabels.chemistry || prev.chemistry.label },
+          physics: { ...prev.physics, label: importedLabels.physics || prev.physics.label },
+          english: { ...prev.english, label: importedLabels.english || prev.english.label },
+        }));
+        setLayoutDirty(true);
+      }
+
       const nextMap = new Map<string, AccountingLedgerRow>();
       const keyByNormName = new Map<string, string>();
       for (const r of rows) {
@@ -1086,28 +1542,85 @@ export function AccountingView({
     }
   };
 
-  // Save current branch tuition config to Firebase
+  // Save current branch tuition config + grade subject column mapping to Firebase
   const handleSaveConfig = async () => {
     if (!selectedBranchId || savingConfig) return;
     setSavingConfig(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
+      const updatedBy = user.fullName || user.username || '';
       const payload: AccountingBranchConfig = {
         ...config,
         branchId: selectedBranchId,
-        updatedBy: user.fullName || user.username || '',
+        updatedBy,
       };
-      await saveAccountingBranchConfig(payload);
+      await Promise.all([
+        saveAccountingBranchConfig(payload),
+        gradeLevel
+          ? saveAccountingGradeLayout({
+              branchId: selectedBranchId,
+              gradeLevel,
+              slots: subjectSlots,
+              updatedBy,
+            })
+          : Promise.resolve(),
+      ]);
       setConfig(payload);
-      setStatusMessage('Đã lưu cài đặt đơn giá học phí của cơ sở lên Firebase.');
+      setHasSavedLayout(true);
+      setLayoutDirty(false);
+      setStatusMessage(
+        `Đã lưu đơn giá cơ sở và cấu hình 4 cột môn học cho Khối ${gradeLevel} lên Firebase.`,
+      );
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'Không thể lưu cài đặt đơn giá lên Firebase.',
+        err instanceof Error ? err.message : 'Không thể lưu cài đặt đơn giá & môn học lên Firebase.',
       );
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const handleAutoDetectSubjects = () => {
+    const { slots, overflowSubjects } = autoResolveGradeSubjectSlots({
+      gradeClasses: selectedGradeClasses,
+      subjects: branchSubjects,
+      hasSavedLayout: false,
+    });
+    setSubjectSlots(slots);
+    setLayoutDirty(true);
+    setHasUnsavedChanges(true);
+    const names = SLOT_KEYS.map((k) => slots[k].label).join(', ');
+    setStatusMessage(
+      `Đã tự nhận diện 4 cột môn của Khối ${gradeLevel}: ${names}.${
+        overflowSubjects.length > 0
+          ? ` (Các môn khác: ${overflowSubjects.join(', ')})`
+          : ''
+      } Hãy bấm "Lấy từ máy chủ Việt Bắc" để tính lại số buổi theo môn mới.`,
+    );
+  };
+
+  const handleUpdateSlotLabel = (slotKey: AccountingSubjectKey, nextLabel: string) => {
+    setSubjectSlots((prev) => ({
+      ...prev,
+      [slotKey]: { ...prev[slotKey], label: nextLabel },
+    }));
+    setLayoutDirty(true);
+    setHasUnsavedChanges(true);
+  };
+
+  const handleSelectSlotSubject = (slotKey: AccountingSubjectKey, nextSubjectId: string) => {
+    const found = availableSubjectOptions.find((s) => s.id === nextSubjectId);
+    setSubjectSlots((prev) => ({
+      ...prev,
+      [slotKey]: {
+        ...prev[slotKey],
+        subjectId: nextSubjectId,
+        label: found ? found.name : prev[slotKey].label,
+      },
+    }));
+    setLayoutDirty(true);
+    setHasUnsavedChanges(true);
   };
 
   const handleRecalculateAllAmounts = () => {
@@ -1116,7 +1629,7 @@ export function AccountingView({
     setStatusMessage('Đã tính lại cột Số tiền cho toàn bộ học sinh theo đơn giá cơ sở hiện tại.');
   };
 
-  // Save full monthly ledger + reusable student profiles to Firebase
+  // Save full monthly ledger + grade subject layout + reusable student profiles to Firebase
   const handleSaveLedger = async () => {
     if (!selectedBranchId || savingLedger) return;
     setSavingLedger(true);
@@ -1124,15 +1637,24 @@ export function AccountingView({
     setStatusMessage(null);
 
     try {
-      const result = await saveAccountingLedgerToFirebase({
-        branchId: selectedBranchId,
-        yearMonth,
-        gradeLevel,
-        rows,
-        removedStudentKeys: removedKeys,
-        existingProfileMap: profilesMap,
-        alsoSaveProfiles: true,
-      });
+      const updatedBy = user.fullName || user.username || '';
+      const [result] = await Promise.all([
+        saveAccountingLedgerToFirebase({
+          branchId: selectedBranchId,
+          yearMonth,
+          gradeLevel,
+          rows,
+          removedStudentKeys: removedKeys,
+          existingProfileMap: profilesMap,
+          alsoSaveProfiles: true,
+        }),
+        saveAccountingGradeLayout({
+          branchId: selectedBranchId,
+          gradeLevel,
+          slots: subjectSlots,
+          updatedBy,
+        }),
+      ]);
 
       const refreshedProfiles = await listAccountingStudentProfiles(selectedBranchId);
       const nextMap = new Map<string, AccountingStudentProfile>();
@@ -1142,6 +1664,8 @@ export function AccountingView({
       setProfilesMap(nextMap);
       setRows((prev) => prev.map((r) => ({ ...r, persistedInDb: true })));
       setRemovedKeys([]);
+      setHasSavedLayout(true);
+      setLayoutDirty(false);
       setHasUnsavedChanges(false);
       setStatusMessage(
         `Đã lưu sổ ${formatMonthHeading(yearMonth)} (Khối ${gradeLevel}) lên Firebase: ${result.savedEntries} học sinh${result.savedProfiles > 0 ? `, cập nhật ${result.savedProfiles} hồ sơ SĐT/ghi chú tái sử dụng` : ''}.`,
@@ -1159,6 +1683,18 @@ export function AccountingView({
     const uniqueKey = buildImportedStudentKey(`hoc_sinh_${Date.now()}`, rows.length + 1);
     const newRow = createBlankLedgerRow(uniqueKey, rows.length + 1, 'Học sinh mới', 'manual');
     setRows((prev) => [...prev, newRow]);
+    if (selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__') {
+      setMathClassRosters((prev) => {
+        const cur = prev[selectedMathClassId] ?? { studentIds: [], normNames: [] };
+        return {
+          ...prev,
+          [selectedMathClassId]: {
+            studentIds: [...cur.studentIds, uniqueKey],
+            normNames: cur.normNames,
+          },
+        };
+      });
+    }
     setHasUnsavedChanges(true);
   };
 
@@ -1264,10 +1800,10 @@ export function AccountingView({
     }
   };
 
-  // Filtered view for display
+  // Filtered view for display (scoped to selected Math class root first, then payment & search)
   const visibleRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return rows.filter((row) => {
+    return classScopedRows.filter((row) => {
       const hasDebt =
         row.mathOldDebt !== 0 ||
         row.chemistryOldDebt !== 0 ||
@@ -1287,7 +1823,7 @@ export function AccountingView({
       }
       return true;
     });
-  }, [rows, searchQuery, paymentFilter]);
+  }, [classScopedRows, searchQuery, paymentFilter]);
 
   const totals = useMemo(() => {
     let totalDue = 0;
@@ -1295,7 +1831,7 @@ export function AccountingView({
     let totalOldDebt = 0;
     let paidCount = 0;
 
-    for (const row of rows) {
+    for (const row of classScopedRows) {
       const rowTotal = getRowDisplayTotal(row);
       const rowDebt =
         (row.mathOldDebt || 0) +
@@ -1317,7 +1853,7 @@ export function AccountingView({
       totalOldDebt,
       paidCount,
     };
-  }, [rows]);
+  }, [classScopedRows]);
 
   const monthHeading = formatMonthHeading(yearMonth);
 
@@ -1398,7 +1934,50 @@ export function AccountingView({
               </select>
             </div>
 
-            {/* Price settings toggle */}
+            {/* Root Math class filter — uses Math class roster as base, merging supplementary subjects */}
+            <div className="min-w-[210px]">
+              <label
+                htmlFor="acc-math-class"
+                className="block text-xs font-semibold text-slate-600 mb-1"
+              >
+                Lớp Toán (gốc) {loadingMathRosters ? '(đang tải...)' : ''}
+              </label>
+              <select
+                id="acc-math-class"
+                value={selectedMathClassId}
+                onChange={(e) => setSelectedMathClassId(e.target.value)}
+                disabled={!selectedBranchId || gradesLoading}
+                title="Chọn lớp Toán làm danh sách gốc; các môn khác của học sinh sẽ tự động bổ sung vào các cột môn phụ"
+                className={`w-full h-9 rounded-lg border px-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:opacity-60 ${
+                  selectedMathClassId !== 'all'
+                    ? 'border-teal-600 bg-teal-50/70 text-teal-900'
+                    : 'border-slate-300 bg-white text-slate-900'
+                }`}
+              >
+                <option value="all">
+                  {rows.length > 0
+                    ? `Tất cả Khối ${gradeLevel} (${rows.length} HS)`
+                    : `Tất cả Khối ${gradeLevel}`}
+                </option>
+                {mathClassesForGrade.map((cls) => {
+                  const clsKey = toIdKey(cls.id) || '';
+                  const cnt = mathClassRowCounts[clsKey] ?? 0;
+                  return (
+                    <option key={clsKey} value={clsKey}>
+                      {cls.name} ({cnt} HS)
+                    </option>
+                  );
+                })}
+                {mathClassesForGrade.length > 0 &&
+                  (nonMathRowCount > 0 || selectedMathClassId === '__non_math__') && (
+                    <option value="__non_math__">
+                      Không học lớp Toán ({nonMathRowCount} HS)
+                    </option>
+                  )}
+              </select>
+            </div>
+
+            {/* Price & Subject column settings toggle */}
             <button
               type="button"
               onClick={() => setShowPricePanel((prev) => !prev)}
@@ -1410,7 +1989,7 @@ export function AccountingView({
               } disabled:opacity-50`}
             >
               <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
-              Đơn giá cơ sở ({config.defaultUnitPrice}k/buổi)
+              Môn học & Đơn giá ({config.defaultUnitPrice}k/buổi)
             </button>
           </div>
 
@@ -1492,127 +2071,255 @@ export function AccountingView({
           </div>
         </div>
 
-        {/* Active classes of selected grade from branch class list */}
+        {/* Active classes of selected grade: clickable Math (root) classes + supplementary subject classes */}
         {selectedBranchId && (classesLoadError || selectedGradeClasses.length > 0) && (
-          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs">
+          <div className="pt-3 border-t border-slate-100 flex flex-col gap-2 text-xs">
             {classesLoadError ? (
               <span className="text-red-700 font-medium">{classesLoadError}</span>
             ) : (
               <>
-                <span className="font-semibold text-slate-600 whitespace-nowrap">
-                  Các lớp đang có của Khối {gradeLevel} ({selectedGradeClasses.length} lớp):
-                </span>
-                {selectedGradeClasses.map((cls) => (
-                  <span
-                    key={String(cls.id)}
-                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
-                      cls.type === 'CATCHUP'
-                        ? 'border-amber-200 bg-amber-50 text-amber-800'
-                        : 'border-slate-200 bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    <span>{cls.name}</span>
-                    {cls.subjectName && (
-                      <span className="text-slate-500">· {cls.subjectName}</span>
+                {mathClassesForGrade.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
+                    <span className="font-semibold text-slate-600 whitespace-nowrap mr-0.5">
+                      Lớp Toán gốc ({mathClassesForGrade.length}):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMathClassId('all')}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                        selectedMathClassId === 'all'
+                          ? 'border-teal-700 bg-teal-700 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Tất cả Khối {gradeLevel}
+                    </button>
+                    {mathClassesForGrade.map((cls) => {
+                      const clsKey = toIdKey(cls.id) || '';
+                      const isSelected = selectedMathClassId === clsKey;
+                      const cnt = mathClassRowCounts[clsKey] ?? 0;
+                      return (
+                        <button
+                          key={clsKey}
+                          type="button"
+                          onClick={() =>
+                            setSelectedMathClassId((prev) => (prev === clsKey ? 'all' : clsKey))
+                          }
+                          title={`Lọc danh sách gốc theo lớp ${cls.name} (các môn khác của học sinh tự động bổ sung vào bảng)`}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            isSelected
+                              ? 'border-teal-700 bg-teal-700 text-white'
+                              : cls.type === 'CATCHUP'
+                                ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                : 'border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100'
+                          }`}
+                        >
+                          <span>{cls.name}</span>
+                          <span
+                            className={`font-mono-tabular ${
+                              isSelected ? 'text-teal-100' : 'text-teal-700'
+                            }`}
+                          >
+                            ({cnt} HS)
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {nonMathRowCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedMathClassId((prev) =>
+                            prev === '__non_math__' ? 'all' : '__non_math__',
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          selectedMathClassId === '__non_math__'
+                            ? 'border-slate-800 bg-slate-800 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        Chỉ môn phụ ({nonMathRowCount} HS)
+                      </button>
                     )}
-                    {typeof cls.assignedStudentCount === 'number' && (
-                      <span className="font-mono-tabular text-teal-700">
-                        ({cls.assignedStudentCount} HS)
+                  </div>
+                )}
+
+                {supplementaryClassesForGrade.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                    <span className="font-semibold text-slate-500 whitespace-nowrap mr-0.5">
+                      Lớp môn phụ bổ sung ({supplementaryClassesForGrade.length}):
+                    </span>
+                    {supplementaryClassesForGrade.map((cls) => (
+                      <span
+                        key={String(cls.id)}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                          cls.type === 'CATCHUP'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-slate-50 text-slate-600'
+                        }`}
+                      >
+                        <span>{cls.name}</span>
+                        {cls.subjectName && (
+                          <span className="text-slate-400">· {cls.subjectName}</span>
+                        )}
+                        {typeof cls.assignedStudentCount === 'number' && (
+                          <span className="font-mono-tabular text-slate-500">
+                            ({cls.assignedStudentCount} HS)
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                ))}
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>
         )}
 
-        {/* Collapsible Branch Unit Price Settings */}
+        {/* Collapsible Branch Unit Price & 4-Subject Column Mapping Settings */}
         {showPricePanel && selectedBranchId && (
-          <div className="pt-3.5 border-t border-slate-200 bg-slate-50/70 -mx-5 px-5 py-3.5 flex flex-wrap items-end gap-3">
-            <div className="w-28">
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                Mặc định (nghìn)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100000}
-                step={5}
-                value={config.defaultUnitPrice}
-                onChange={(e) => {
-                  const val = Math.max(0, Number(e.target.value) || 0);
-                  setConfig((prev) => ({
-                    ...prev,
-                    defaultUnitPrice: val,
-                    mathPrice: val,
-                    chemistryPrice: val,
-                    physicsPrice: val,
-                    englishPrice: val,
-                  }));
-                }}
-                className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
+          <div className="pt-3.5 border-t border-slate-200 bg-slate-50/70 -mx-5 px-5 py-3.5 flex flex-col gap-3.5">
+            {/* 4 Subject Columns Config */}
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700">
+                  4 cột môn học của Khối {gradeLevel} (dùng cho bảng & tiêu đề xuất Excel):
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAutoDetectSubjects}
+                  disabled={selectedGradeClasses.length === 0}
+                  className="h-7 px-2.5 rounded-md border border-teal-300 bg-white text-[11px] font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+                >
+                  Tự nhận diện môn của Khối {gradeLevel}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {(
+                  [
+                    { slotKey: 'math', priceKey: 'mathPrice', colTitle: 'Cột môn 1' },
+                    { slotKey: 'chemistry', priceKey: 'chemistryPrice', colTitle: 'Cột môn 2' },
+                    { slotKey: 'physics', priceKey: 'physicsPrice', colTitle: 'Cột môn 3' },
+                    { slotKey: 'english', priceKey: 'englishPrice', colTitle: 'Cột môn 4' },
+                  ] as const
+                ).map((item) => {
+                  const slot = subjectSlots[item.slotKey];
+                  return (
+                    <div
+                      key={item.slotKey}
+                      className="rounded-lg border border-slate-200 bg-white p-2.5 flex flex-col gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          {item.colTitle}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100000}
+                            step={5}
+                            value={config[item.priceKey]}
+                            onChange={(e) =>
+                              setConfig((prev) => ({
+                                ...prev,
+                                [item.priceKey]: Math.max(0, Number(e.target.value) || 0),
+                              }))
+                            }
+                            aria-label={`Đơn giá ${slot.label}`}
+                            className="w-16 h-7 rounded border border-slate-300 bg-white px-1.5 text-right text-xs font-mono-tabular text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                          />
+                          <span className="text-[11px] text-slate-500">k/b</span>
+                        </div>
+                      </div>
+
+                      <select
+                        value={slot.subjectId}
+                        onChange={(e) => handleSelectSlotSubject(item.slotKey, e.target.value)}
+                        aria-label={`Chọn môn máy chủ cho ${item.colTitle}`}
+                        className="w-full h-7 rounded border border-slate-300 bg-slate-50/70 px-2 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                      >
+                        <option value="">-- Tự ghép theo tên môn --</option>
+                        {availableSubjectOptions.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        value={slot.label}
+                        maxLength={64}
+                        onChange={(e) => handleUpdateSlotLabel(item.slotKey, e.target.value)}
+                        placeholder="Tên hiển thị trên Excel"
+                        aria-label={`Tên hiển thị ${item.colTitle}`}
+                        className="w-full h-7 rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            {(
-              [
-                { key: 'mathPrice', label: 'Toán' },
-                { key: 'chemistryPrice', label: 'Hoá học' },
-                { key: 'physicsPrice', label: 'Vật Lý' },
-                { key: 'englishPrice', label: 'Tiếng Anh' },
-              ] as const
-            ).map((item) => (
-              <div key={item.key} className="w-24">
+            {/* Branch default unit price & save actions */}
+            <div className="flex flex-wrap items-end gap-3 pt-2 border-t border-slate-200/80">
+              <div className="w-36">
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  {item.label}
+                  Đơn giá chung (nghìn)
                 </label>
                 <input
                   type="number"
                   min={0}
                   max={100000}
                   step={5}
-                  value={config[item.key]}
-                  onChange={(e) =>
+                  value={config.defaultUnitPrice}
+                  onChange={(e) => {
+                    const val = Math.max(0, Number(e.target.value) || 0);
                     setConfig((prev) => ({
                       ...prev,
-                      [item.key]: Math.max(0, Number(e.target.value) || 0),
-                    }))
-                  }
+                      defaultUnitPrice: val,
+                      mathPrice: val,
+                      chemistryPrice: val,
+                      physicsPrice: val,
+                      englishPrice: val,
+                    }));
+                  }}
                   className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
                 />
               </div>
-            ))}
 
-            <label className="inline-flex items-center gap-2 h-8 px-2 text-xs text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={config.highlightMissingPhone}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, highlightMissingPhone: e.target.checked }))
-                }
-                className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-              />
-              Tự tô vàng ô thiếu cả 2 SĐT
-            </label>
+              <label className="inline-flex items-center gap-2 h-8 px-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.highlightMissingPhone}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, highlightMissingPhone: e.target.checked }))
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                Tự tô vàng ô thiếu cả 2 SĐT
+              </label>
 
-            <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
-                onClick={handleRecalculateAllAmounts}
-                disabled={rows.length === 0}
-                className="h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
-              >
-                Tính lại tiền cả bảng
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveConfig()}
-                disabled={savingConfig}
-                className="h-8 px-3 rounded-lg bg-teal-700 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                {savingConfig ? 'Đang lưu...' : 'Lưu đơn giá cơ sở'}
-              </button>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleRecalculateAllAmounts}
+                  disabled={rows.length === 0}
+                  className="h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  Tính lại tiền cả bảng
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveConfig()}
+                  disabled={savingConfig}
+                  className="h-8 px-3 rounded-lg bg-teal-700 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {savingConfig ? 'Đang lưu...' : 'Lưu đơn giá & môn học'}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1691,8 +2398,8 @@ export function AccountingView({
               aria-label="Lọc trạng thái thu học phí"
               className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
             >
-              <option value="all">Tất cả ({rows.length} HS)</option>
-              <option value="unpaid">Chưa thu ({rows.length - totals.paidCount})</option>
+              <option value="all">Tất cả ({classScopedRows.length} HS)</option>
+              <option value="unpaid">Chưa thu ({classScopedRows.length - totals.paidCount})</option>
               <option value="paid">Đã thu ({totals.paidCount})</option>
               <option value="has_debt">Có nợ cũ</option>
               <option value="missing_phone">Thiếu cả 2 SĐT</option>
@@ -1720,6 +2427,14 @@ export function AccountingView({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-tabular text-slate-600">
+            {activeClassFilterLabel && (
+              <>
+                <span className="font-sans font-semibold text-teal-800">
+                  Lớp gốc: {activeClassFilterLabel}
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span>
               Tổng phải thu:{' '}
               <strong className="text-slate-900">{formatNumberDisplay(totals.totalDue) || '0'}k</strong>
@@ -1730,7 +2445,7 @@ export function AccountingView({
               <strong className="text-teal-700">
                 {formatNumberDisplay(totals.totalCollected) || '0'}k
               </strong>{' '}
-              ({totals.paidCount}/{rows.length})
+              ({totals.paidCount}/{classScopedRows.length})
             </span>
             <span aria-hidden="true">·</span>
             <span>
@@ -1804,7 +2519,7 @@ export function AccountingView({
                       rowSpan={2}
                       className="border-r border-b border-slate-500 px-3 py-2 text-center font-bold text-sm bg-white whitespace-nowrap"
                     >
-                      DANH SÁCH HỌC SINH LỚP {gradeLevel.toUpperCase()}
+                      {formatAccountingListHeading(gradeLevel, activeClassFilterLabel)}
                     </th>
                     <th
                       colSpan={17}
@@ -1857,13 +2572,21 @@ export function AccountingView({
                     >
                       SĐT
                     </th>
-                    {ACCOUNTING_SUBJECTS.map((sub) => (
+                    {SLOT_KEYS.map((slotKey) => (
                       <th
-                        key={sub.key}
+                        key={slotKey}
                         colSpan={3}
-                        className="border-r border-b border-slate-500 px-2 py-1 text-center font-bold whitespace-nowrap"
+                        className="border-r border-b border-slate-500 px-1 py-0.5 text-center font-bold whitespace-nowrap"
                       >
-                        {sub.label}
+                        <input
+                          type="text"
+                          value={subjectSlots[slotKey].label}
+                          maxLength={64}
+                          onChange={(e) => handleUpdateSlotLabel(slotKey, e.target.value)}
+                          title="Bấm để đổi tên môn học hiển thị trên bảng và file Excel"
+                          aria-label={`Tên cột môn ${subjectSlots[slotKey].label}`}
+                          className="w-full min-w-[110px] h-7 px-1 rounded bg-transparent text-center font-sheet text-[13px] font-bold text-slate-900 hover:bg-teal-50/70 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                        />
                       </th>
                     ))}
                     <th
@@ -1900,8 +2623,8 @@ export function AccountingView({
 
                   {/* Row 4 */}
                   <tr className="text-[11px]">
-                    {ACCOUNTING_SUBJECTS.map((sub) => (
-                      <Fragment key={sub.key}>
+                    {SLOT_KEYS.map((slotKey) => (
+                      <Fragment key={slotKey}>
                         <th
                           colSpan={2}
                           className="border-r border-b border-slate-500 px-1 py-1 text-center font-bold whitespace-nowrap"
@@ -1920,8 +2643,8 @@ export function AccountingView({
 
                   {/* Row 5 */}
                   <tr className="text-[11px]">
-                    {ACCOUNTING_SUBJECTS.map((sub) => (
-                      <Fragment key={sub.key}>
+                    {SLOT_KEYS.map((slotKey) => (
+                      <Fragment key={slotKey}>
                         <th className="border-r border-b border-slate-500 px-1 py-1 text-center font-bold min-w-[52px]">
                           Số buổi
                         </th>
@@ -1934,6 +2657,47 @@ export function AccountingView({
                 </thead>
 
                 <tbody>
+                  {visibleRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={22}
+                        className="px-4 py-10 text-center font-sans text-xs text-slate-500 bg-slate-50/40"
+                      >
+                        <div className="flex flex-col items-center gap-2">
+                          <span>
+                            {loadingMathRosters
+                              ? 'Đang tải danh sách học sinh của lớp Toán...'
+                              : activeClassFilterLabel
+                                ? `Không có học sinh nào khớp bộ lọc trong ${activeClassFilterLabel}.`
+                                : 'Không có học sinh nào khớp từ khóa hoặc bộ lọc hiện tại.'}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {selectedMathClassId !== 'all' && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedMathClassId('all')}
+                                className="h-7 px-3 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Xem tất cả Khối {gradeLevel}
+                              </button>
+                            )}
+                            {(searchQuery || paymentFilter !== 'all') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setPaymentFilter('all');
+                                }}
+                                className="h-7 px-3 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Xóa bộ lọc tìm kiếm
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : null}
                   {visibleRows.map((row, idx) => {
                     const autoTotal = computeRowAutoTotal(row);
                     const displayTotal = row.paidAmount >= 0 ? row.paidAmount : autoTotal;

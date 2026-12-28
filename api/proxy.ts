@@ -438,11 +438,13 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     routePath === 'subjects' ||
     routePath === 'classes' ||
     routePath === 'class-sessions/calendar' ||
+    routePath === 'class-sessions/not-taught' ||
     routePath === 'tuition/settings' ||
     routePath === 'tuition/debts' ||
     routePath === 'tuition/vouchers' ||
     /^classes\/[a-zA-Z0-9_-]{1,64}\/(schedules|enrollments)$/.test(routePath) ||
-    /^tuition\/periods\/\d{4}-\d{2}\/notices$/.test(routePath)
+    /^enrollments\/[a-zA-Z0-9_-]{1,64}\/catchup-schedules$/.test(routePath) ||
+    /^tuition\/periods\/\d{4}-\d{2}\/(notices|cancelled-sessions)$/.test(routePath)
   )) {
     const branchId = getHeader(req, 'x-branch-id').trim();
     if (!ID_PATTERN.test(branchId)) {
@@ -471,6 +473,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       if (classIds && /^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$/.test(classIds)) {
         target.searchParams.set('classIds', classIds);
       }
+    } else if (routePath === 'class-sessions/not-taught') {
+      const from = (parsedUrl.searchParams.get('from') || '').trim();
+      const to = (parsedUrl.searchParams.get('to') || '').trim();
+      const classIds = (parsedUrl.searchParams.get('classIds') || '').trim();
+      const page = (parsedUrl.searchParams.get('page') || '').trim();
+      const pageSize = (parsedUrl.searchParams.get('pageSize') || '').trim();
+      if (DATE_PATTERN.test(from)) target.searchParams.set('from', from);
+      if (DATE_PATTERN.test(to)) target.searchParams.set('to', to);
+      if (classIds && /^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$/.test(classIds)) {
+        target.searchParams.set('classIds', classIds);
+      }
+      if (INT_PATTERN.test(page)) target.searchParams.set('page', page);
+      if (INT_PATTERN.test(pageSize)) target.searchParams.set('pageSize', pageSize);
     } else {
       const page = (parsedUrl.searchParams.get('page') || '').trim();
       const pageSize = (parsedUrl.searchParams.get('pageSize') || '').trim();
