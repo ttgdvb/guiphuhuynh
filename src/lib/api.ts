@@ -633,6 +633,13 @@ export interface ServerMonthlyAttendanceMark {
 export interface ServerMonthlyAttendanceStudent {
   studentId: ServerId;
   fullName?: string | null;
+  classJoin?: {
+    startsOn?: string | null;
+  } | null;
+  classExit?: {
+    endedOn?: string | null;
+    reason?: string | null;
+  } | null;
   attendances?: ServerMonthlyAttendanceMark[];
   unmarkedSessionIds?: ServerId[];
 }

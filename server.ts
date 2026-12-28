@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -872,15 +873,33 @@ async function createServer(): Promise<void> {
     );
   });
 
+  const httpServer = http.createServer(app);
   let viteServer: { close: () => Promise<void> } | null = null;
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return code.replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled via DISABLE_HMR=true */',
+                  );
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
       server: {
         middlewareMode: true,
-        hmr: !disableHmr,
+        hmr: disableHmr ? false : { server: httpServer },
         ws: disableHmr ? false : undefined,
       },
       appType: 'spa',
@@ -933,13 +952,13 @@ async function createServer(): Promise<void> {
 
   const host = readCliArg('--host') || '0.0.0.0';
 
-  const httpServer = app.listen(port, host, () => {
-    console.log(`Server listening on http://${host}:${port}`);
-  });
-
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
     console.error('HTTP server error:', err.message);
     process.exit(1);
+  });
+
+  httpServer.listen(port, host, () => {
+    console.log(`Server listening on http://${host}:${port}`);
   });
 
   let shuttingDown = false;

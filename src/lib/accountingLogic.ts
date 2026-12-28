@@ -6,6 +6,7 @@ import type {
   AccountingSubjectLabels,
   AccountingSubjectSlots,
   StudentAttendanceTally,
+  StudentClassExitInfo,
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
 import {
@@ -16,6 +17,8 @@ import {
   type ServerExcludedSession,
   type ServerId,
   type ServerMonthlyAttendanceResponse,
+  type ServerMonthlyAttendanceSession,
+  type ServerMonthlyAttendanceStudent,
   type ServerSubject,
   type ServerTuitionSettings,
 } from './api';
@@ -143,6 +146,16 @@ function canonicalSubjectToken(raw: string): string {
   if (n.includes('tin hoc') || n === 'tin' || n.includes('it') || n.includes('comp')) return 'tin_hoc';
   if (n.includes('gdcd') || n.includes('giao duc cong dan') || n.includes('ktpl')) return 'gdcd';
   if (n.includes('khoa hoc xa hoi') || n.includes('khxh')) return 'khxh';
+  if (
+    n.includes('ky nang song') ||
+    n.includes('ki nang song') ||
+    n.includes('ky nang') ||
+    n.includes('ki nang') ||
+    /\bkns\b/.test(n) ||
+    n.includes('life skill')
+  ) {
+    return 'ky_nang_song';
+  }
   return n;
 }
 
@@ -168,6 +181,25 @@ export function resolveAccountingSubjectKey(
 }
 
 /**
+ * Checks whether a subject name/code represents Kỹ năng sống (KNS).
+ */
+export function isLifeSkillsSubject(
+  subjectName?: string | null,
+  subjectCode?: string | null,
+): boolean {
+  const hay = `${normalizeVietnamese(subjectName || '')} ${normalizeVietnamese(subjectCode || '')}`.trim();
+  if (!hay) return false;
+  return (
+    hay.includes('ky nang song') ||
+    hay.includes('ki nang song') ||
+    hay.includes('ky nang') ||
+    hay.includes('ki nang') ||
+    /\bkns\b/.test(hay) ||
+    hay.includes('life skill')
+  );
+}
+
+/**
  * Checks whether a Việt Bắc class is configured as a Math (Toán) class using its subject catalog entry first.
  */
 export function isMathServerClass(
@@ -182,6 +214,35 @@ export function isMathServerClass(
     return resolveAccountingSubjectKey(effName, effCode) === 'math';
   }
   return resolveAccountingSubjectKey(cls.name) === 'math';
+}
+
+/**
+ * Checks whether a Việt Bắc class is a Kỹ năng sống (KNS) class.
+ */
+export function isLifeSkillsServerClass(
+  cls: Pick<ServerClass, 'subjectId' | 'subjectName' | 'subjectCode' | 'name'>,
+  subjectsById?: Map<string, ServerSubject>,
+): boolean {
+  const idKey = toIdKey(cls.subjectId);
+  const catalog = idKey && subjectsById ? subjectsById.get(idKey) : undefined;
+  const effName = (catalog?.name || cls.subjectName || '').trim();
+  const effCode = (catalog?.code || cls.subjectCode || '').trim();
+  if (effName || effCode) {
+    return isLifeSkillsSubject(effName, effCode);
+  }
+  return isLifeSkillsSubject(cls.name);
+}
+
+/**
+ * Root anchor classes for Accounting: Toán OR Kỹ năng sống.
+ * Students in a root class have all their other subjects merged into that root class's table.
+ * Other classes only appear as separate lists for students NOT enrolled in Toán or Kỹ năng sống.
+ */
+export function isRootAccountingClass(
+  cls: Pick<ServerClass, 'subjectId' | 'subjectName' | 'subjectCode' | 'name'>,
+  subjectsById?: Map<string, ServerSubject>,
+): boolean {
+  return isMathServerClass(cls, subjectsById) || isLifeSkillsServerClass(cls, subjectsById);
 }
 
 export function formatAccountingListHeading(
@@ -203,7 +264,7 @@ export function normalizeGradeLevel(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   const text = String(raw).trim();
   if (!text) return '';
-  const match = /\b(1[0-2]|[1-9])\b/.exec(text);
+  const match = /(?:^|[^\d])(1[0-2]|[1-9])(?=$|[^\d])/.exec(text);
   if (match) return match[1];
   return text;
 }
@@ -391,9 +452,11 @@ export function resolveSubjectToSlot(
     subjectId?: ServerId | null;
     subjectName?: string | null;
     subjectCode?: string | null;
+    className?: string | null;
   },
   slots: AccountingSubjectSlots,
   subjectsById?: Map<string, ServerSubject>,
+  options?: { fallbackToPrimarySlot?: boolean },
 ): AccountingSubjectKey | null {
   const idKey = toIdKey(input.subjectId) ?? '';
   const catalog = idKey && subjectsById ? subjectsById.get(idKey) : undefined;
@@ -437,6 +500,17 @@ export function resolveSubjectToSlot(
     const defaultTok = canonicalSubjectToken(defaults[canonical].label);
     if (!slot.subjectId && slotTok === defaultTok) {
       return canonical;
+    }
+  }
+
+  // 4. Elementary / subjectless classes (e.g. grades 1-5 without explicit subjectId/subjectName)
+  if (!idKey && !effName && !effCode) {
+    const inferredFromClass = resolveAccountingSubjectKey(input.className);
+    if (inferredFromClass) {
+      return inferredFromClass;
+    }
+    if (options?.fallbackToPrimarySlot) {
+      return 'math';
     }
   }
 
@@ -485,6 +559,121 @@ function toIsoDatePrefix(raw: string | null | undefined): string {
   if (!raw) return '';
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw).trim());
   return m ? m[1] : '';
+}
+
+function subtractOneDayIso(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!m) return isoDate;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 1));
+  const yy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+/**
+ * Matches Việt Bắc's AdminAttendancePage exit semantics:
+ * - TRANSFER: last billable/active day in the old class is `endedOn`
+ * - Other exits (withdrawn/stopped): last active day is `endedOn - 1 day`
+ */
+export function resolveClassExitEffectiveEndDate(
+  classExit?: { endedOn?: string | null; reason?: string | null } | null,
+): string {
+  const endedOn = toIsoDatePrefix(classExit?.endedOn);
+  if (!endedOn) return '';
+  if (String(classExit?.reason ?? '').toUpperCase() === 'TRANSFER') {
+    return endedOn;
+  }
+  return subtractOneDayIso(endedOn);
+}
+
+export function normalizeClassExitInfo(
+  classExit?: { endedOn?: string | null; reason?: string | null } | null,
+): StudentClassExitInfo | null {
+  const endedOn = toIsoDatePrefix(classExit?.endedOn);
+  if (!endedOn) return null;
+  return {
+    endedOn,
+    reason: classExit?.reason ?? null,
+  };
+}
+
+export function formatClassExitBadge(classExit?: StudentClassExitInfo | null): string {
+  if (!classExit?.endedOn) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(classExit.endedOn);
+  const shortDate = m ? `${m[3]}/${m[2]}` : classExit.endedOn;
+  if (String(classExit.reason ?? '').toUpperCase() === 'TRANSFER') {
+    return `Chuyển lớp ${shortDate}`;
+  }
+  return `Nghỉ từ ${shortDate}`;
+}
+
+/**
+ * Checks whether a student returned by `/api/class-sessions/monthly-attendance`
+ * had active enrollment or any recorded attendance in `[monthFrom, monthTo]`.
+ */
+export function isMonthlyAttendanceStudentInMonth(
+  student: ServerMonthlyAttendanceStudent,
+  sessions: ServerMonthlyAttendanceSession[],
+  monthFrom: string,
+  monthTo: string,
+): boolean {
+  const sessionDateById = new Map<string, string>();
+  for (const s of sessions || []) {
+    const sKey = toIdKey(s?.id);
+    const sDate = toIsoDatePrefix(s?.date);
+    if (sKey && sDate) sessionDateById.set(sKey, sDate);
+  }
+
+  for (const mark of student.attendances || []) {
+    if (!mark || mark.status === null || mark.status === undefined) continue;
+    const sKey = toIdKey(mark.sessionId);
+    const sDate = sKey ? sessionDateById.get(sKey) : '';
+    if (sDate && sDate >= monthFrom && sDate <= monthTo) {
+      return true;
+    }
+  }
+
+  const joinStart = toIsoDatePrefix(student.classJoin?.startsOn);
+  if (joinStart && joinStart > monthTo) return false;
+
+  const effectiveEnd = resolveClassExitEffectiveEndDate(student.classExit);
+  if (effectiveEnd && effectiveEnd < monthFrom) return false;
+
+  return true;
+}
+
+/**
+ * Counts how many attended sessions (status 1=PRESENT or 5=MAKEUP) a student has in `monthly-attendance`
+ * within `[monthFrom, monthTo]`, used as a safe fallback for mid-month exited students if schedule count is 0.
+ */
+export function countAttendedMarksInMonth(
+  student: ServerMonthlyAttendanceStudent,
+  sessions: ServerMonthlyAttendanceSession[],
+  monthFrom: string,
+  monthTo: string,
+): number {
+  const sessionDateById = new Map<string, string>();
+  for (const s of sessions || []) {
+    const sKey = toIdKey(s?.id);
+    const sDate = toIsoDatePrefix(s?.date);
+    if (sKey && sDate) sessionDateById.set(sKey, sDate);
+  }
+
+  const seen = new Set<string>();
+  let count = 0;
+  for (const mark of student.attendances || []) {
+    if (!mark || mark.status === null || mark.status === undefined) continue;
+    const stCode = Number(mark.status);
+    if (stCode !== 1 && stCode !== 5) continue;
+    const sKey = toIdKey(mark.sessionId);
+    if (!sKey || seen.has(sKey)) continue;
+    const sDate = sessionDateById.get(sKey);
+    if (!sDate || sDate < monthFrom || sDate > monthTo) continue;
+    seen.add(sKey);
+    count += 1;
+  }
+  return count;
 }
 
 export interface CalendarSessionItem {
@@ -1003,13 +1192,20 @@ export function aggregateMonthlyAttendanceToDate(params: {
       const studentKey = toIdKey(st?.studentId);
       if (!studentKey) continue;
       const fullName = (st.fullName || '').trim();
+      const exitInfo = normalizeClassExitInfo(st.classExit);
 
       let tally = byStudentId[studentKey];
       if (!tally) {
         tally = createEmptyStudentAttendanceTally(studentKey, fullName);
+        if (exitInfo) tally.classExit = exitInfo;
         byStudentId[studentKey] = tally;
-      } else if (!tally.fullName && fullName) {
-        tally.fullName = fullName;
+      } else {
+        if (!tally.fullName && fullName) {
+          tally.fullName = fullName;
+        }
+        if (exitInfo && (!tally.classExit || exitInfo.endedOn > tally.classExit.endedOn)) {
+          tally.classExit = exitInfo;
+        }
       }
 
       if (tally.fullName) {

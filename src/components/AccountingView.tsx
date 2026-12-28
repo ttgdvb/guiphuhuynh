@@ -57,6 +57,7 @@ import {
   computeEffectiveAttendedCount,
   computeRowAutoTotal,
   computeSubjectAmount,
+  countAttendedMarksInMonth,
   countSessionsForEnrollmentInMonth,
   createBlankLedgerRow,
   createDefaultBranchConfig,
@@ -64,6 +65,7 @@ import {
   extractServerUnitPriceThousand,
   extractSubjectLabels,
   formatAccountingListHeading,
+  formatClassExitBadge,
   formatMonthHeading,
   formatNumberDisplay,
   formatPhoneClean,
@@ -71,11 +73,16 @@ import {
   getMonthDateBounds,
   getPreviousYearMonth,
   getRowDisplayTotal,
+  isLifeSkillsServerClass,
   isMathServerClass,
+  isMonthlyAttendanceStudentInMonth,
+  isRootAccountingClass,
+  normalizeClassExitInfo,
   normalizeGradeLevel,
   normalizeNameKey,
   parseMonthlyCalendarAndExclusions,
   recalculateRowAmounts,
+  resolveClassExitEffectiveEndDate,
   resolveSubjectToSlot,
   sortLedgerRowsByName,
   toThousandVnd,
@@ -97,6 +104,7 @@ import type {
   AccountingSubjectKey,
   AccountingSubjectSlots,
   AccountingSyncSummary,
+  StudentClassExitInfo,
 } from '../types/accounting';
 import type { AuthUser, Branch } from '../types/report';
 import {
@@ -180,6 +188,9 @@ export function AccountingView({
   const [mathClassRosters, setMathClassRosters] = useState<
     Record<string, { studentIds: string[]; normNames: string[] }>
   >({});
+  const [exitInfoByStudent, setExitInfoByStudent] = useState<Record<string, StudentClassExitInfo>>(
+    {},
+  );
   const [loadingMathRosters, setLoadingMathRosters] = useState(false);
 
   const [accountingTask, setAccountingTask] = useState<AccountingTaskMode>('schedule_ledger');
@@ -366,31 +377,81 @@ export function AccountingView({
       });
   }, [branchActiveClasses, gradeLevel]);
 
-  const mathClassesForGrade = useMemo(
-    () => selectedGradeClasses.filter((cls) => isMathServerClass(cls, branchSubjectsById)),
+  // Root anchor classes = Toán OR Kỹ năng sống (KNS).
+  // Students in any root class have ALL their other subjects merged into that root class's table.
+  // Other subject classes only appear as separate lists for students NOT in any Toán / Kỹ năng sống class.
+  const anchorRootClassesForGrade = useMemo(
+    () => selectedGradeClasses.filter((cls) => isRootAccountingClass(cls, branchSubjectsById)),
     [selectedGradeClasses, branchSubjectsById],
+  );
+
+  const hasAnchorRootMode = anchorRootClassesForGrade.length > 0;
+
+  const hasMathInRoot = useMemo(
+    () => anchorRootClassesForGrade.some((cls) => isMathServerClass(cls, branchSubjectsById)),
+    [anchorRootClassesForGrade, branchSubjectsById],
+  );
+
+  const hasKnsInRoot = useMemo(
+    () => anchorRootClassesForGrade.some((cls) => isLifeSkillsServerClass(cls, branchSubjectsById)),
+    [anchorRootClassesForGrade, branchSubjectsById],
+  );
+
+  const rootAnchorGroupLabel = useMemo(() => {
+    if (hasMathInRoot && hasKnsInRoot) return 'Lớp Toán / Kỹ năng sống (gốc)';
+    if (hasKnsInRoot) return 'Lớp Kỹ năng sống (gốc)';
+    if (hasMathInRoot) return 'Lớp Toán (gốc)';
+    return 'Chọn lớp';
+  }, [hasMathInRoot, hasKnsInRoot]);
+
+  const rootClassesForGrade = useMemo(
+    () => (hasAnchorRootMode ? anchorRootClassesForGrade : selectedGradeClasses),
+    [hasAnchorRootMode, anchorRootClassesForGrade, selectedGradeClasses],
   );
 
   const supplementaryClassesForGrade = useMemo(
-    () => selectedGradeClasses.filter((cls) => !isMathServerClass(cls, branchSubjectsById)),
-    [selectedGradeClasses, branchSubjectsById],
+    () =>
+      hasAnchorRootMode
+        ? selectedGradeClasses.filter((cls) => !isRootAccountingClass(cls, branchSubjectsById))
+        : [],
+    [hasAnchorRootMode, selectedGradeClasses, branchSubjectsById],
   );
 
-  const selectedMathClass = useMemo(
+  const supplementaryClassIdSet = useMemo(
+    () =>
+      new Set(
+        supplementaryClassesForGrade
+          .map((cls) => toIdKey(cls.id))
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [supplementaryClassesForGrade],
+  );
+
+  const isSelectedSupplementaryClass =
+    hasAnchorRootMode &&
+    selectedMathClassId !== 'all' &&
+    selectedMathClassId !== '__non_math__' &&
+    supplementaryClassIdSet.has(selectedMathClassId);
+
+  const selectedClass = useMemo(
     () =>
       selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__'
-        ? mathClassesForGrade.find((cls) => toIdKey(cls.id) === selectedMathClassId) ?? null
+        ? selectedGradeClasses.find((cls) => toIdKey(cls.id) === selectedMathClassId) ?? null
         : null,
-    [mathClassesForGrade, selectedMathClassId],
+    [selectedGradeClasses, selectedMathClassId],
   );
 
   const activeClassFilterLabel = useMemo(() => {
-    if (selectedMathClass) return selectedMathClass.name;
-    if (selectedMathClassId === '__non_math__') return `Khối ${gradeLevel} (Môn phụ)`;
+    if (selectedClass) {
+      return isSelectedSupplementaryClass
+        ? `${selectedClass.name} (HS ngoài Toán/KNS)`
+        : selectedClass.name;
+    }
+    if (selectedMathClassId === '__non_math__') return `Khối ${gradeLevel} (Ngoài Toán/KNS)`;
     return undefined;
-  }, [selectedMathClass, selectedMathClassId, gradeLevel]);
+  }, [selectedClass, isSelectedSupplementaryClass, selectedMathClassId, gradeLevel]);
 
-  // Reset Math class filter whenever branch or grade changes
+  // Reset class filter whenever branch or grade changes
   useEffect(() => {
     setSelectedMathClassId('all');
   }, [selectedBranchId, gradeLevel]);
@@ -400,6 +461,7 @@ export function AccountingView({
     setRawAttendanceCache(null);
     setAttendanceNoteOverrides({});
     setAttendanceCutoffDate(getTodayVietnamDate());
+    setExitInfoByStudent({});
     autoFetchedAttendanceKeyRef.current = '';
   }, [selectedBranchId, yearMonth, gradeLevel]);
 
@@ -426,14 +488,16 @@ export function AccountingView({
     });
   }, [rawAttendanceCache, selectedBranchId, yearMonth, gradeLevel, attendanceCutoffDate]);
 
-  const mathClassesKey = useMemo(
-    () => mathClassesForGrade.map((c) => toIdKey(c.id) || '').filter(Boolean).join(','),
-    [mathClassesForGrade],
+  const gradeClassesKey = useMemo(
+    () => selectedGradeClasses.map((c) => toIdKey(c.id) || '').filter(Boolean).join(','),
+    [selectedGradeClasses],
   );
 
-  // Load student rosters of all Math classes in the selected grade so filtering works even before server sync
+  // Load student rosters of ALL classes in the selected grade by combining:
+  // 1) current enrollments overlapping yearMonth
+  // 2) monthly-attendance students (which ALSO retains students who withdrew/transferred mid-month!)
   useEffect(() => {
-    const classIds = mathClassesKey ? mathClassesKey.split(',') : [];
+    const classIds = gradeClassesKey ? gradeClassesKey.split(',') : [];
     if (!selectedBranchId || classIds.length === 0) {
       setMathClassRosters({});
       setLoadingMathRosters(false);
@@ -447,23 +511,67 @@ export function AccountingView({
     (async () => {
       try {
         const nextRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+        const nextExitInfo: Record<string, StudentClassExitInfo> = {};
+
         await Promise.all(
           classIds.map(async (clsKey) => {
             try {
-              const enrollments = await fetchClassEnrollments(selectedBranchId, clsKey, 'current');
+              const [enrollRes, monthlyAttRes] = await Promise.allSettled([
+                fetchClassEnrollments(selectedBranchId, clsKey, 'current'),
+                fetchClassMonthlyAttendance(selectedBranchId, clsKey, yearMonth),
+              ]);
+
+              if (
+                (enrollRes.status === 'rejected' &&
+                  enrollRes.reason instanceof ApiError &&
+                  enrollRes.reason.status === 401) ||
+                (monthlyAttRes.status === 'rejected' &&
+                  monthlyAttRes.reason instanceof ApiError &&
+                  monthlyAttRes.reason.status === 401)
+              ) {
+                throw new ApiError('Phiên đăng nhập đã hết hạn.', 401);
+              }
+
               const idSet = new Set<string>();
               const nameSet = new Set<string>();
-              for (const enr of enrollments) {
-                if (!enr) continue;
-                const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
-                const end = enr.endedOn ? String(enr.endedOn).slice(0, 10) : '';
-                if (start && start > to) continue;
-                if (end && end < from) continue;
-                const stId = toIdKey(enr.studentId ?? enr.student?.id);
-                if (stId) idSet.add(stId);
-                const fullName = (enr.fullName || enr.studentName || enr.student?.fullName || '').trim();
-                if (fullName) nameSet.add(normalizeNameKey(fullName));
+
+              if (enrollRes.status === 'fulfilled') {
+                for (const enr of enrollRes.value) {
+                  if (!enr) continue;
+                  const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
+                  const end = enr.endedOn ? String(enr.endedOn).slice(0, 10) : '';
+                  if (start && start > to) continue;
+                  if (end && end < from) continue;
+                  const stId = toIdKey(enr.studentId ?? enr.student?.id);
+                  if (stId) idSet.add(stId);
+                  const fullName = (
+                    enr.fullName ||
+                    enr.studentName ||
+                    enr.student?.fullName ||
+                    ''
+                  ).trim();
+                  if (fullName) nameSet.add(normalizeNameKey(fullName));
+                }
               }
+
+              if (monthlyAttRes.status === 'fulfilled' && monthlyAttRes.value) {
+                const { sessions, students } = monthlyAttRes.value;
+                for (const st of students) {
+                  if (!st || !isMonthlyAttendanceStudentInMonth(st, sessions, from, to)) continue;
+                  const stId = toIdKey(st.studentId);
+                  if (stId) idSet.add(stId);
+                  const fullName = (st.fullName || '').trim();
+                  if (fullName) nameSet.add(normalizeNameKey(fullName));
+                  const exitInfo = normalizeClassExitInfo(st.classExit);
+                  if (stId && exitInfo) {
+                    const prevExit = nextExitInfo[stId];
+                    if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
+                      nextExitInfo[stId] = exitInfo;
+                    }
+                  }
+                }
+              }
+
               nextRosters[clsKey] = {
                 studentIds: Array.from(idSet),
                 normNames: Array.from(nameSet),
@@ -475,6 +583,9 @@ export function AccountingView({
         );
         if (reqId !== rosterSeqRef.current) return;
         setMathClassRosters(nextRosters);
+        if (Object.keys(nextExitInfo).length > 0) {
+          setExitInfoByStudent((prev) => ({ ...prev, ...nextExitInfo }));
+        }
       } catch {
         // Handled globally for 401 or ignored silently for non-fatal roster load issues
       } finally {
@@ -483,7 +594,7 @@ export function AccountingView({
         }
       }
     })();
-  }, [selectedBranchId, yearMonth, mathClassesKey]);
+  }, [selectedBranchId, yearMonth, gradeClassesKey]);
 
   const availableSubjectOptions = useMemo(() => {
     const map = new Map<string, { id: string; name: string }>();
@@ -581,22 +692,27 @@ export function AccountingView({
 
   const rosterLookup = useMemo(() => {
     const byClassId = new Map<string, { studentIds: Set<string>; normNames: Set<string> }>();
-    const allIds = new Set<string>();
-    const allNames = new Set<string>();
+    const rootClassIdSet = new Set(
+      anchorRootClassesForGrade.map((c) => toIdKey(c.id)).filter((id): id is string => Boolean(id)),
+    );
+    const allRootIds = new Set<string>();
+    const allRootNames = new Set<string>();
 
     for (const [clsKey, roster] of Object.entries(mathClassRosters)) {
       const idSet = new Set(roster.studentIds);
       const nameSet = new Set(roster.normNames);
       byClassId.set(clsKey, { studentIds: idSet, normNames: nameSet });
-      for (const id of idSet) allIds.add(id);
-      for (const nm of nameSet) allNames.add(nm);
+      if (rootClassIdSet.has(clsKey)) {
+        for (const id of idSet) allRootIds.add(id);
+        for (const nm of nameSet) allRootNames.add(nm);
+      }
     }
 
     return {
       byClassId,
-      all: { studentIds: allIds, normNames: allNames },
+      allRoot: { studentIds: allRootIds, normNames: allRootNames },
     };
-  }, [mathClassRosters]);
+  }, [mathClassRosters, anchorRootClassesForGrade]);
 
   const matchesRoster = useCallback(
     (
@@ -613,11 +729,33 @@ export function AccountingView({
 
   const mathClassRowCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const cls of mathClassesForGrade) {
+    for (const cls of selectedGradeClasses) {
       const clsKey = toIdKey(cls.id);
       if (!clsKey) continue;
       const roster = rosterLookup.byClassId.get(clsKey);
-      if (rows.length > 0 && roster) {
+      const isSupplementary = hasAnchorRootMode && supplementaryClassIdSet.has(clsKey);
+
+      if (isSupplementary) {
+        if (rows.length > 0 && roster) {
+          counts[clsKey] = rows.filter(
+            (r) => matchesRoster(r, roster) && !matchesRoster(r, rosterLookup.allRoot),
+          ).length;
+        } else if (roster) {
+          let standalone = 0;
+          if (roster.studentIds.size > 0) {
+            for (const id of roster.studentIds) {
+              if (!rosterLookup.allRoot.studentIds.has(id)) standalone += 1;
+            }
+          } else {
+            for (const nm of roster.normNames) {
+              if (!rosterLookup.allRoot.normNames.has(nm)) standalone += 1;
+            }
+          }
+          counts[clsKey] = standalone;
+        } else {
+          counts[clsKey] = 0;
+        }
+      } else if (rows.length > 0 && roster) {
         counts[clsKey] = rows.filter((r) => matchesRoster(r, roster)).length;
       } else if (roster) {
         counts[clsKey] = roster.studentIds.size;
@@ -626,23 +764,70 @@ export function AccountingView({
       }
     }
     return counts;
-  }, [mathClassesForGrade, rosterLookup, rows, matchesRoster]);
+  }, [
+    selectedGradeClasses,
+    rosterLookup,
+    hasAnchorRootMode,
+    supplementaryClassIdSet,
+    rows,
+    matchesRoster,
+  ]);
+
+  // Only expose non-root classes as separate lists when they actually contain students
+  // who do NOT study Toán or Kỹ năng sống (students who study Toán/KNS are merged into their root class table).
+  const standaloneSupplementaryClasses = useMemo(
+    () =>
+      supplementaryClassesForGrade.filter((cls) => {
+        const clsKey = toIdKey(cls.id) || '';
+        return (mathClassRowCounts[clsKey] ?? 0) > 0 || selectedMathClassId === clsKey;
+      }),
+    [supplementaryClassesForGrade, mathClassRowCounts, selectedMathClassId],
+  );
+
+  const mergedSupplementaryClasses = useMemo(
+    () =>
+      supplementaryClassesForGrade.filter((cls) => {
+        const clsKey = toIdKey(cls.id) || '';
+        return (mathClassRowCounts[clsKey] ?? 0) === 0 && selectedMathClassId !== clsKey;
+      }),
+    [supplementaryClassesForGrade, mathClassRowCounts, selectedMathClassId],
+  );
 
   const nonMathRowCount = useMemo(() => {
-    if (rows.length === 0 || mathClassesForGrade.length === 0) return 0;
-    return rows.filter((r) => !matchesRoster(r, rosterLookup.all)).length;
-  }, [rows, mathClassesForGrade.length, rosterLookup.all, matchesRoster]);
+    if (!hasAnchorRootMode) return 0;
+    if (rows.length > 0) {
+      return rows.filter((r) => !matchesRoster(r, rosterLookup.allRoot)).length;
+    }
+    const standaloneIds = new Set<string>();
+    for (const cls of supplementaryClassesForGrade) {
+      const clsKey = toIdKey(cls.id);
+      if (!clsKey) continue;
+      const roster = rosterLookup.byClassId.get(clsKey);
+      if (!roster) continue;
+      for (const id of roster.studentIds) {
+        if (!rosterLookup.allRoot.studentIds.has(id)) standaloneIds.add(id);
+      }
+    }
+    return standaloneIds.size;
+  }, [rows, hasAnchorRootMode, rosterLookup, supplementaryClassesForGrade, matchesRoster]);
 
-  // Scope rows to the selected Math class as root (keeping all supplementary subjects for each student)
+  // Scope rows to the selected class:
+  // - Root class (Toán / Kỹ năng sống): all students in that class, with ALL their subjects merged in the same row.
+  // - Non-root class (separate class): ONLY students in that class who do NOT study Toán or Kỹ năng sống.
   const classScopedRows = useMemo(() => {
     if (selectedMathClassId === 'all') return rows;
     if (selectedMathClassId === '__non_math__') {
-      return rows.filter((r) => !matchesRoster(r, rosterLookup.all));
+      return rows.filter((r) => !matchesRoster(r, rosterLookup.allRoot));
     }
     const roster = rosterLookup.byClassId.get(selectedMathClassId);
     if (!roster) return [];
+    if (isSelectedSupplementaryClass) {
+      return rows.filter(
+        (r) => matchesRoster(r, roster) && !matchesRoster(r, rosterLookup.allRoot),
+      );
+    }
     return rows.filter((r) => matchesRoster(r, roster));
-  }, [rows, selectedMathClassId, rosterLookup, matchesRoster]);
+  }, [rows, selectedMathClassId, isSelectedSupplementaryClass, rosterLookup, matchesRoster]);
 
   const attendedBillingRows = useMemo(() => {
     if (!attendanceSnapshot) return [];
@@ -662,13 +847,16 @@ export function AccountingView({
       includeOldDebt: attendanceIncludeOldDebt,
       scopedRosterStudentIds: scopedRoster?.studentIds ?? null,
       scopedRosterNormNames: scopedRoster?.normNames ?? null,
+      excludeRootStudents: isSelectedSupplementaryClass,
       isNonMathFilter: selectedMathClassId === '__non_math__',
-      allMathRosterIds: rosterLookup.all.studentIds,
-      allMathRosterNames: rosterLookup.all.normNames,
+      allMathRosterIds: rosterLookup.allRoot.studentIds,
+      allMathRosterNames: rosterLookup.allRoot.normNames,
+      exitInfoByStudent,
     });
   }, [
     attendanceSnapshot,
     selectedMathClassId,
+    isSelectedSupplementaryClass,
     rosterLookup,
     config,
     classScopedRows,
@@ -678,6 +866,7 @@ export function AccountingView({
     attendanceIncludeMakeup,
     attendanceIncludeSupplementary,
     attendanceIncludeOldDebt,
+    exitInfoByStudent,
   ]);
 
   // Sync export data up to App header CTA (respects active task & Math class filter)
@@ -940,9 +1129,11 @@ export function AccountingView({
             subjectId: cls.subjectId,
             subjectName: cls.subjectName,
             subjectCode: cls.subjectCode,
+            className: cls.name,
           },
           effectiveSlots,
           subjectsById,
+          { fallbackToPrimarySlot: true },
         );
 
       const gradeClasses = allGradeClasses.filter((cls) => resolveClassSubject(cls) !== null);
@@ -984,14 +1175,16 @@ export function AccountingView({
           monthTo: to,
         });
 
-      // Fetch schedules & enrollments for ALL classes of this grade in parallel
+      // Fetch schedules, current enrollments, AND monthly attendance for ALL classes of this grade
+      // so mid-month withdrawn/transferred students who had sessions in this month are NEVER lost!
       const classDefaultSessionCounts = new Map<string, number>();
       const classSchedulesById = new Map<string, ReturnType<typeof Array.prototype.slice>>();
       const enrolledStudentSubjects = new Map<string, Set<AccountingSubjectKey>>();
       const enrolledStudentClassSessions = new Map<string, Partial<Record<AccountingSubjectKey, number>>>();
       const enrolledNameFallback = new Map<string, string>();
       const enrolledAnyGradeStudentIds = new Set<string>();
-      const syncedMathRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+      const syncedClassRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+      const syncedExitInfo: Record<string, StudentClassExitInfo> = {};
 
       const isEnrollmentActiveInMonth = (enr: ServerClassEnrollment): boolean => {
         const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
@@ -1008,11 +1201,12 @@ export function AccountingView({
           const subjectKey = resolveClassSubject(cls);
           const isCatchupClass = String(cls.type ?? '').toUpperCase() === 'CATCHUP';
 
-          const [schedRes, enrollRes] = await Promise.allSettled([
+          const [schedRes, enrollRes, monthlyAttRes] = await Promise.allSettled([
             subjectKey && !isCatchupClass
               ? fetchClassSchedules(selectedBranchId, cls.id)
               : Promise.resolve([]),
             fetchClassEnrollments(selectedBranchId, cls.id, 'current'),
+            fetchClassMonthlyAttendance(selectedBranchId, cls.id, yearMonth),
           ]);
 
           const classSchedules =
@@ -1038,10 +1232,10 @@ export function AccountingView({
             classDefaultSessionCounts.set(clsKey, defaultCount);
           }
 
-          if (enrollRes.status !== 'fulfilled') return;
-          const activeEnrollments = enrollRes.value.filter(
-            (enr) => enr && isEnrollmentActiveInMonth(enr),
-          );
+          const activeEnrollments =
+            enrollRes.status === 'fulfilled'
+              ? enrollRes.value.filter((enr) => enr && isEnrollmentActiveInMonth(enr))
+              : [];
 
           // For CATCHUP classes, each enrollment has its own individual timetable
           const catchupSchedulesByEnrollmentId = new Map<string, typeof classSchedules>();
@@ -1060,24 +1254,22 @@ export function AccountingView({
             );
           }
 
-          const isThisMathClass = isMathServerClass(cls, subjectsById);
-          const mathRosterIds = isThisMathClass ? new Set<string>() : null;
-          const mathRosterNames = isThisMathClass ? new Set<string>() : null;
+          const classRosterIds = new Set<string>();
+          const classRosterNames = new Set<string>();
+          const handledInCurrentEnrollments = new Set<string>();
 
           for (const enr of activeEnrollments) {
             const studentKey = toIdKey(enr.studentId ?? enr.student?.id);
             if (!studentKey) continue;
 
+            handledInCurrentEnrollments.add(studentKey);
             enrolledAnyGradeStudentIds.add(studentKey);
+            classRosterIds.add(studentKey);
 
             const name = (enr.fullName || enr.studentName || enr.student?.fullName || '').trim();
             if (name) {
               enrolledNameFallback.set(studentKey, name);
-            }
-
-            if (mathRosterIds && mathRosterNames) {
-              mathRosterIds.add(studentKey);
-              if (name) mathRosterNames.add(normalizeNameKey(name));
+              classRosterNames.add(normalizeNameKey(name));
             }
 
             if (subjectKey) {
@@ -1105,16 +1297,77 @@ export function AccountingView({
             }
           }
 
-          if (mathRosterIds && mathRosterNames) {
-            syncedMathRosters[clsKey] = {
-              studentIds: Array.from(mathRosterIds),
-              normNames: Array.from(mathRosterNames),
-            };
+          // Merge students from monthly-attendance who exited/transferred mid-month
+          // (no longer in enrollments?status=current, yet had sessions or attendance in yearMonth)
+          if (monthlyAttRes.status === 'fulfilled' && monthlyAttRes.value) {
+            const { sessions: attSessions, students: attStudents } = monthlyAttRes.value;
+            for (const st of attStudents) {
+              if (!st || !isMonthlyAttendanceStudentInMonth(st, attSessions, from, to)) continue;
+              const studentKey = toIdKey(st.studentId);
+              if (!studentKey) continue;
+
+              const exitInfo = normalizeClassExitInfo(st.classExit);
+              if (exitInfo) {
+                const prevExit = syncedExitInfo[studentKey];
+                if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
+                  syncedExitInfo[studentKey] = exitInfo;
+                }
+              }
+
+              classRosterIds.add(studentKey);
+              const name = (st.fullName || '').trim();
+              if (name) {
+                classRosterNames.add(normalizeNameKey(name));
+                if (!enrolledNameFallback.has(studentKey)) {
+                  enrolledNameFallback.set(studentKey, name);
+                }
+              }
+
+              if (handledInCurrentEnrollments.has(studentKey)) continue;
+
+              enrolledAnyGradeStudentIds.add(studentKey);
+
+              if (subjectKey) {
+                const set = enrolledStudentSubjects.get(studentKey) ?? new Set<AccountingSubjectKey>();
+                set.add(subjectKey);
+                enrolledStudentSubjects.set(studentKey, set);
+
+                const effectiveEnd = resolveClassExitEffectiveEndDate(st.classExit);
+                let studentSessions = isCatchupClass
+                  ? 0
+                  : countSessionsForEnrollmentInMonth({
+                      schedules: classSchedules,
+                      yearMonth,
+                      enrollment: {
+                        startsOn: st.classJoin?.startsOn ?? null,
+                        endedOn: effectiveEnd || null,
+                      },
+                      excludedKeys: excludedForClass,
+                      movedInDates: movedInForClass,
+                      fallbackCalendarSessions: fallbackCalForClass,
+                    });
+
+                const attendedInClass = countAttendedMarksInMonth(st, attSessions, from, to);
+                if (studentSessions === 0 && attendedInClass > 0) {
+                  studentSessions = attendedInClass;
+                }
+
+                const perSub = enrolledStudentClassSessions.get(studentKey) ?? {};
+                perSub[subjectKey] = (perSub[subjectKey] ?? 0) + studentSessions;
+                enrolledStudentClassSessions.set(studentKey, perSub);
+              }
+            }
           }
+
+          syncedClassRosters[clsKey] = {
+            studentIds: Array.from(classRosterIds),
+            normNames: Array.from(classRosterNames),
+          };
         }),
       );
 
-      setMathClassRosters(syncedMathRosters);
+      setMathClassRosters(syncedClassRosters);
+      setExitInfoByStudent(syncedExitInfo);
 
       // Index non-VOID tuition notices (planned sessions per student per dynamic subject slot + previousBalance)
       const noticeSessionsByStudent = new Map<
@@ -1255,7 +1508,8 @@ export function AccountingView({
         });
       }
 
-      // Collect all students belonging to the selected gradeLevel (or enrolled in any class of this grade)
+      // Collect all students belonging to the selected gradeLevel (or enrolled/attended in any class of this grade,
+      // or having a non-VOID monthly tuition notice in this grade — even if student status is now "stopped")
       const serverStudentsById = new Map<string, ServerStudentRecord>();
       for (const st of allStudents) {
         const studentKey = toIdKey(st.id);
@@ -1264,7 +1518,8 @@ export function AccountingView({
         const isStopped = st.status?.toLowerCase() === 'stopped';
         const isInGradeClass =
           enrolledAnyGradeStudentIds.has(studentKey) || enrolledStudentSubjects.has(studentKey);
-        if ((stGrade === targetGrade && !isStopped) || isInGradeClass) {
+        const hasGradeNotice = stGrade === targetGrade && noticeSessionsByStudent.has(studentKey);
+        if ((stGrade === targetGrade && !isStopped) || isInGradeClass || hasGradeNotice) {
           serverStudentsById.set(studentKey, st);
         }
       }
@@ -1366,6 +1621,7 @@ export function AccountingView({
           savedProfile?.motherPhone ||
           '';
         base.note = base.note || savedProfile?.defaultNote || '';
+        base.exitInfo = syncedExitInfo[studentKey] ?? base.exitInfo ?? null;
 
         const noticeInfo = noticeSessionsByStudent.get(studentKey);
         const classInfo = enrolledStudentClassSessions.get(studentKey);
@@ -1872,9 +2128,11 @@ export function AccountingView({
             subjectId: cls.subjectId,
             subjectName: cls.subjectName,
             subjectCode: cls.subjectCode,
+            className: cls.name,
           },
           effectiveSlots,
           subjectsMap,
+          { fallbackToPrimarySlot: true },
         );
         if (subjectKey) {
           mappedClasses.push({ cls, classId: clsKey, subjectKey });
@@ -1902,6 +2160,42 @@ export function AccountingView({
           }
         }),
       );
+
+      // Keep class rosters & exit metadata in sync with fetched monthly attendance
+      const { from: monthFrom, to: monthTo } = getMonthDateBounds(yearMonth);
+      const attendedExitUpdates: Record<string, StudentClassExitInfo> = {};
+      setMathClassRosters((prev) => {
+        const next = { ...prev };
+        for (const item of classResults) {
+          const cur = next[item.classId];
+          const idSet = new Set<string>(cur?.studentIds ?? []);
+          const nameSet = new Set<string>(cur?.normNames ?? []);
+          for (const st of item.data.students || []) {
+            if (!st || !isMonthlyAttendanceStudentInMonth(st, item.data.sessions, monthFrom, monthTo)) {
+              continue;
+            }
+            const stId = toIdKey(st.studentId);
+            if (stId) idSet.add(stId);
+            const nm = (st.fullName || '').trim();
+            if (nm) nameSet.add(normalizeNameKey(nm));
+            const exitInfo = normalizeClassExitInfo(st.classExit);
+            if (stId && exitInfo) {
+              const prevExit = attendedExitUpdates[stId];
+              if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
+                attendedExitUpdates[stId] = exitInfo;
+              }
+            }
+          }
+          next[item.classId] = {
+            studentIds: Array.from(idSet),
+            normNames: Array.from(nameSet),
+          };
+        }
+        return next;
+      });
+      if (Object.keys(attendedExitUpdates).length > 0) {
+        setExitInfoByStudent((prev) => ({ ...prev, ...attendedExitUpdates }));
+      }
 
       const cutoff = attendanceCutoffDate || getTodayVietnamDate();
       const snapshotPreview = aggregateMonthlyAttendanceToDate({
@@ -2000,6 +2294,7 @@ export function AccountingView({
         physicsAmount: match.amounts.physics,
         englishSessions: match.counts.english,
         englishAmount: match.amounts.english,
+        exitInfo: match.classExit ?? row.exitInfo ?? null,
       };
     });
 
@@ -2023,6 +2318,7 @@ export function AccountingView({
       blank.physicsAmount = item.amounts.physics;
       blank.englishSessions = item.counts.english;
       blank.englishAmount = item.amounts.english;
+      blank.exitInfo = item.classExit ?? null;
       nextRows.push(blank);
       addedCount += 1;
     }
@@ -2384,20 +2680,24 @@ export function AccountingView({
               </select>
             </div>
 
-            {/* Root Math class filter — uses Math class roster as base, merging supplementary subjects */}
-            <div className="min-w-[210px]">
+            {/* Root class filter — Toán & Kỹ năng sống as root; other classes only shown separately for standalone students */}
+            <div className="min-w-[220px]">
               <label
                 htmlFor="acc-math-class"
                 className="block text-xs font-semibold text-slate-600 mb-1"
               >
-                Lớp Toán (gốc) {loadingMathRosters ? '(đang tải...)' : ''}
+                {rootAnchorGroupLabel} {loadingMathRosters ? '(đang tải...)' : ''}
               </label>
               <select
                 id="acc-math-class"
                 value={selectedMathClassId}
                 onChange={(e) => setSelectedMathClassId(e.target.value)}
                 disabled={!selectedBranchId || gradesLoading}
-                title="Chọn lớp Toán làm danh sách gốc; các môn khác của học sinh sẽ tự động bổ sung vào các cột môn phụ"
+                title={
+                  hasAnchorRootMode
+                    ? 'Toán và Kỹ năng sống là lớp gốc (gộp tất cả môn khác vào cùng bảng); các lớp môn khác chỉ tách riêng cho học sinh không học Toán/KNS'
+                    : 'Chọn lớp cụ thể để lọc danh sách học sinh trong khối'
+                }
                 className={`w-full h-9 rounded-lg border px-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:opacity-60 ${
                   selectedMathClassId !== 'all'
                     ? 'border-teal-600 bg-teal-50/70 text-teal-900'
@@ -2409,7 +2709,7 @@ export function AccountingView({
                     ? `Tất cả Khối ${gradeLevel} (${rows.length} HS)`
                     : `Tất cả Khối ${gradeLevel}`}
                 </option>
-                {mathClassesForGrade.map((cls) => {
+                {rootClassesForGrade.map((cls) => {
                   const clsKey = toIdKey(cls.id) || '';
                   const cnt = mathClassRowCounts[clsKey] ?? 0;
                   return (
@@ -2418,10 +2718,24 @@ export function AccountingView({
                     </option>
                   );
                 })}
-                {mathClassesForGrade.length > 0 &&
+                {hasAnchorRootMode && standaloneSupplementaryClasses.length > 0 && (
+                  <optgroup label="Lớp riêng (HS không học Toán / KNS)">
+                    {standaloneSupplementaryClasses.map((cls) => {
+                      const clsKey = toIdKey(cls.id) || '';
+                      const cnt = mathClassRowCounts[clsKey] ?? 0;
+                      return (
+                        <option key={clsKey} value={clsKey}>
+                          {cls.name}
+                          {cls.subjectName ? ` · ${cls.subjectName}` : ''} ({cnt} HS riêng)
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                )}
+                {hasAnchorRootMode &&
                   (nonMathRowCount > 0 || selectedMathClassId === '__non_math__') && (
                     <option value="__non_math__">
-                      Không học lớp Toán ({nonMathRowCount} HS)
+                      Tất cả HS không học Toán / KNS ({nonMathRowCount} HS)
                     </option>
                   )}
               </select>
@@ -2525,17 +2839,19 @@ export function AccountingView({
           )}
         </div>
 
-        {/* Active classes of selected grade: clickable Math (root) classes + supplementary subject classes */}
+        {/* Active classes of selected grade: Toán / Kỹ năng sống as root + separate non-root classes only for standalone students */}
         {selectedBranchId && (classesLoadError || selectedGradeClasses.length > 0) && (
           <div className="pt-3 border-t border-slate-100 flex flex-col gap-2 text-xs">
             {classesLoadError ? (
               <span className="text-red-700 font-medium">{classesLoadError}</span>
             ) : (
               <>
-                {mathClassesForGrade.length > 0 && (
+                {rootClassesForGrade.length > 0 && (
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
                     <span className="font-semibold text-slate-600 whitespace-nowrap mr-0.5">
-                      Lớp Toán gốc ({mathClassesForGrade.length}):
+                      {hasAnchorRootMode
+                        ? `${rootAnchorGroupLabel} (${rootClassesForGrade.length}):`
+                        : `Danh sách lớp Khối ${gradeLevel} (${rootClassesForGrade.length}):`}
                     </span>
                     <button
                       type="button"
@@ -2548,7 +2864,7 @@ export function AccountingView({
                     >
                       Tất cả Khối {gradeLevel}
                     </button>
-                    {mathClassesForGrade.map((cls) => {
+                    {rootClassesForGrade.map((cls) => {
                       const clsKey = toIdKey(cls.id) || '';
                       const isSelected = selectedMathClassId === clsKey;
                       const cnt = mathClassRowCounts[clsKey] ?? 0;
@@ -2559,7 +2875,7 @@ export function AccountingView({
                           onClick={() =>
                             setSelectedMathClassId((prev) => (prev === clsKey ? 'all' : clsKey))
                           }
-                          title={`Lọc danh sách gốc theo lớp ${cls.name} (các môn khác của học sinh tự động bổ sung vào bảng)`}
+                          title={`Lọc danh sách gốc theo lớp ${cls.name} (tự động gộp tất cả các môn khác của học sinh vào cùng bảng)`}
                           className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                             isSelected
                               ? 'border-teal-700 bg-teal-700 text-white'
@@ -2569,6 +2885,11 @@ export function AccountingView({
                           }`}
                         >
                           <span>{cls.name}</span>
+                          {((hasMathInRoot && hasKnsInRoot) || !hasAnchorRootMode) && cls.subjectName && (
+                            <span className={isSelected ? 'text-teal-100' : 'text-slate-500'}>
+                              · {cls.subjectName}
+                            </span>
+                          )}
                           <span
                             className={`font-mono-tabular ${
                               isSelected ? 'text-teal-100' : 'text-teal-700'
@@ -2579,7 +2900,7 @@ export function AccountingView({
                         </button>
                       );
                     })}
-                    {nonMathRowCount > 0 && (
+                    {hasAnchorRootMode && nonMathRowCount > 0 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -2587,43 +2908,71 @@ export function AccountingView({
                             prev === '__non_math__' ? 'all' : '__non_math__',
                           )
                         }
+                        title="Xem toàn bộ học sinh chỉ học các môn khác (không học Toán và không học Kỹ năng sống)"
                         className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                           selectedMathClassId === '__non_math__'
                             ? 'border-slate-800 bg-slate-800 text-white'
                             : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                         }`}
                       >
-                        Chỉ môn phụ ({nonMathRowCount} HS)
+                        Ngoài Toán/KNS ({nonMathRowCount} HS)
                       </button>
                     )}
                   </div>
                 )}
 
-                {supplementaryClassesForGrade.length > 0 && (
+                {standaloneSupplementaryClasses.length > 0 && (
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                     <span className="font-semibold text-slate-500 whitespace-nowrap mr-0.5">
-                      Lớp môn phụ bổ sung ({supplementaryClassesForGrade.length}):
+                      Lớp riêng (HS không học Toán/KNS):
                     </span>
-                    {supplementaryClassesForGrade.map((cls) => (
-                      <span
-                        key={String(cls.id)}
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
-                          cls.type === 'CATCHUP'
-                            ? 'border-amber-200 bg-amber-50 text-amber-800'
-                            : 'border-slate-200 bg-slate-50 text-slate-600'
-                        }`}
-                      >
-                        <span>{cls.name}</span>
-                        {cls.subjectName && (
-                          <span className="text-slate-400">· {cls.subjectName}</span>
-                        )}
-                        {typeof cls.assignedStudentCount === 'number' && (
-                          <span className="font-mono-tabular text-slate-500">
-                            ({cls.assignedStudentCount} HS)
+                    {standaloneSupplementaryClasses.map((cls) => {
+                      const clsKey = toIdKey(cls.id) || '';
+                      const isSelected = selectedMathClassId === clsKey;
+                      const cnt = mathClassRowCounts[clsKey] ?? 0;
+                      return (
+                        <button
+                          key={clsKey}
+                          type="button"
+                          onClick={() =>
+                            setSelectedMathClassId((prev) => (prev === clsKey ? 'all' : clsKey))
+                          }
+                          title={`Chỉ hiển thị ${cnt} học sinh của lớp ${cls.name} không học lớp Toán hoặc Kỹ năng sống nào (HS học kèm Toán/KNS đã gộp vào lớp gốc)`}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            isSelected
+                              ? 'border-slate-800 bg-slate-800 text-white'
+                              : cls.type === 'CATCHUP'
+                                ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span>{cls.name}</span>
+                          {cls.subjectName && (
+                            <span className={isSelected ? 'text-slate-300' : 'text-slate-400'}>
+                              · {cls.subjectName}
+                            </span>
+                          )}
+                          <span
+                            className={`font-mono-tabular ${
+                              isSelected ? 'text-slate-200' : 'text-slate-500'
+                            }`}
+                          >
+                            ({cnt} HS riêng)
                           </span>
-                        )}
-                      </span>
-                    ))}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {mergedSupplementaryClasses.length > 0 && (
+                  <div className="text-[11px] text-slate-500 leading-snug">
+                    <span className="font-medium text-slate-600">
+                      Lớp môn phụ đã gộp hết vào bảng lớp gốc ({mergedSupplementaryClasses.length}):
+                    </span>{' '}
+                    {mergedSupplementaryClasses
+                      .map((cls) => (cls.subjectName ? `${cls.name} (${cls.subjectName})` : cls.name))
+                      .join(', ')}
                   </div>
                 )}
               </>
@@ -3160,7 +3509,7 @@ export function AccountingView({
                         <div className="flex flex-col items-center gap-2">
                           <span>
                             {loadingMathRosters
-                              ? 'Đang tải danh sách học sinh của lớp Toán...'
+                              ? 'Đang tải danh sách học sinh của lớp...'
                               : activeClassFilterLabel
                                 ? `Không có học sinh nào khớp bộ lọc trong ${activeClassFilterLabel}.`
                                 : 'Không có học sinh nào khớp từ khóa hoặc bộ lọc hiện tại.'}
@@ -3254,6 +3603,18 @@ export function AccountingView({
                                 <Highlighter className="w-3 h-3" />
                               </button>
                             </div>
+                            {(() => {
+                              const badge = formatClassExitBadge(
+                                row.exitInfo ?? exitInfoByStudent[row.studentKey] ?? null,
+                              );
+                              return badge ? (
+                                <div className="px-1.5 mt-0.5">
+                                  <span className="inline-block rounded bg-amber-100/90 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900 leading-none">
+                                    {badge}
+                                  </span>
+                                </div>
+                              ) : null;
+                            })()}
                           </td>
 
                           {/* Father phone row */}

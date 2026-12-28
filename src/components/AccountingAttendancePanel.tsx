@@ -17,6 +17,7 @@ import {
   computeEffectiveAttendedCount,
   computeSubjectAmount,
   createBlankLedgerRow,
+  formatClassExitBadge,
   formatMonthHeading,
   formatNumberDisplay,
   normalizeNameKey,
@@ -30,6 +31,7 @@ import type {
   AccountingSubjectKey,
   AccountingSubjectLabels,
   StudentAttendanceTally,
+  StudentClassExitInfo,
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
 
@@ -40,6 +42,7 @@ export interface AttendedBillingRow {
   motherPhone: string;
   note: string;
   inLedger: boolean;
+  classExit?: StudentClassExitInfo | null;
   counts: Record<AccountingSubjectKey, number>;
   amounts: Record<AccountingSubjectKey, number>;
   oldDebts: Record<AccountingSubjectKey, number>;
@@ -74,9 +77,11 @@ export interface BuildAttendedBillingParams {
   includeOldDebt: boolean;
   scopedRosterStudentIds?: Set<string> | null;
   scopedRosterNormNames?: Set<string> | null;
+  excludeRootStudents?: boolean;
   isNonMathFilter?: boolean;
   allMathRosterIds?: Set<string> | null;
   allMathRosterNames?: Set<string> | null;
+  exitInfoByStudent?: Record<string, StudentClassExitInfo>;
 }
 
 function getLastNameSortKey(fullName: string): string {
@@ -115,9 +120,11 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
     includeOldDebt,
     scopedRosterStudentIds,
     scopedRosterNormNames,
+    excludeRootStudents,
     isNonMathFilter,
     allMathRosterIds,
     allMathRosterNames,
+    exitInfoByStudent,
   } = params;
 
   const countOptions = { includeMakeup, includeSupplementary };
@@ -212,6 +219,7 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       motherPhone,
       note,
       inLedger: Boolean(ledgerRow),
+      classExit: tally?.classExit ?? ledgerRow?.exitInfo ?? exitInfoByStudent?.[studentKey] ?? null,
       counts,
       amounts,
       oldDebts,
@@ -248,15 +256,18 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
   // 2. Include students present in server attendance registers who match the active class filter
   const isTallyInScope = (tally: StudentAttendanceTally): boolean => {
     const norm = normalizeNameKey(tally.fullName);
+    const inAnyRoot =
+      Boolean(allMathRosterIds?.has(tally.studentKey)) ||
+      Boolean(norm && allMathRosterNames?.has(norm));
+
     if (scopedRosterStudentIds || scopedRosterNormNames) {
+      if (excludeRootStudents && inAnyRoot) return false;
       if (scopedRosterStudentIds?.has(tally.studentKey)) return true;
       if (norm && scopedRosterNormNames?.has(norm)) return true;
       return false;
     }
     if (isNonMathFilter) {
-      if (allMathRosterIds?.has(tally.studentKey)) return false;
-      if (norm && allMathRosterNames?.has(norm)) return false;
-      return true;
+      return !inAnyRoot;
     }
     return true;
   };
@@ -310,6 +321,7 @@ export function convertAttendedBillingToLedgerRows(
       highlightName: row.highlightName,
       highlightFatherPhone: row.highlightFatherPhone,
       highlightMotherPhone: row.highlightMotherPhone,
+      exitInfo: row.classExit ?? null,
     };
   });
 }
@@ -460,6 +472,8 @@ export function AccountingAttendancePanel({
     try {
       const exportRows: AttendedSessionsExportRow[] = filteredRows.map((r) => {
         const details: string[] = [];
+        const exitBadge = formatClassExitBadge(r.classExit);
+        if (exitBadge) details.push(exitBadge);
         for (const k of SLOT_KEYS) {
           const mini = formatBreakdownMini(r.breakdowns[k], countOptions);
           if (mini) details.push(`${subjectLabels[k]}: ${mini}`);
@@ -881,14 +895,22 @@ export function AccountingAttendancePanel({
                     .filter(Boolean)
                     .join(' · ');
 
+                  const exitBadge = formatClassExitBadge(row.classExit);
                   return (
                     <tr key={row.studentKey} className="hover:bg-slate-50/80">
                       <td className="px-2 py-2 text-center font-mono-tabular text-slate-500 border-r border-slate-100">
                         {idx + 1}
                       </td>
                       <td className="px-3 py-2 border-r border-slate-100">
-                        <div className="font-semibold text-slate-900 leading-snug">
-                          {row.fullName}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900 leading-snug">
+                            {row.fullName}
+                          </span>
+                          {exitBadge && (
+                            <span className="inline-block rounded bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 leading-none">
+                              {exitBadge}
+                            </span>
+                          )}
                         </div>
                         {phones && (
                           <div className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">

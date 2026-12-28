@@ -71,6 +71,12 @@ export interface AccountingLedgerRow {
   /** Local UI metadata (not stored in Firestore) */
   persistedInDb?: boolean;
   sourceLabel?: 'firebase' | 'server' | 'import' | 'manual';
+  exitInfo?: StudentClassExitInfo | null;
+}
+
+export interface StudentClassExitInfo {
+  endedOn: string;
+  reason?: string | null;
 }
 
 export interface AccountingSyncSummary {
@@ -99,6 +105,7 @@ export interface StudentAttendanceTally {
   studentKey: string;
   fullName: string;
   bySubject: Record<AccountingSubjectKey, SubjectAttendanceBreakdown>;
+  classExit?: StudentClassExitInfo | null;
 }
 
 export interface AccountingAttendanceSnapshot {
