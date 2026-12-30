@@ -1,6 +1,5 @@
 import { Fragment, useMemo, useState } from 'react';
 import {
-  ArrowDownToLine,
   Calculator,
   Download,
   FileSpreadsheet,
@@ -427,7 +426,6 @@ interface AccountingAttendancePanelProps {
   onRefresh: () => void;
   onExportLedgerTemplate: () => void;
   exportingTemplate: boolean;
-  onApplyToScheduleLedger: () => void;
 }
 
 export function AccountingAttendancePanel({
@@ -457,7 +455,6 @@ export function AccountingAttendancePanel({
   onRefresh,
   onExportLedgerTemplate,
   exportingTemplate,
-  onApplyToScheduleLedger,
 }: AccountingAttendancePanelProps) {
   const [search, setSearch] = useState('');
   const [exportingDetail, setExportingDetail] = useState(false);
@@ -764,17 +761,6 @@ export function AccountingAttendancePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onApplyToScheduleLedger}
-            disabled={billingRows.length === 0}
-            title="Sao chép số buổi đã học và số tiền sang Sổ theo thời khóa biểu tháng để chỉnh sửa hoặc lưu lên Firebase"
-            className="h-8 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-          >
-            <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
-            Đổ sang sổ TKB
-          </button>
-
           <button
             type="button"
             onClick={() => void handleExportDetail()}

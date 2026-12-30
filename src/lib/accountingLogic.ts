@@ -637,14 +637,18 @@ export function pickLaterIsoDate(
   return isoA >= isoB ? isoA : isoB;
 }
 
-function subtractOneDayIso(isoDate: string): string {
+function shiftIsoDate(isoDate: string, days: number): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!m) return isoDate;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) - 1));
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
   const yy = d.getUTCFullYear();
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
   return `${yy}-${mm}-${dd}`;
+}
+
+function subtractOneDayIso(isoDate: string): string {
+  return shiftIsoDate(isoDate, -1);
 }
 
 /**
@@ -765,6 +769,8 @@ export function extractStudentClassJoinHistory(student: ServerStudentRecord | nu
       classId: toIdKey(e.classId) || '',
       className: (e.className || '').trim(),
       subjectId: toIdKey(e.subjectId) || '',
+      subjectName: (e.subjectName || '').trim(),
+      mathParts: e.mathParts ?? null,
       startsOn: parseJoinDateToIso(e.startsOn),
       endedOn: parseJoinDateToIso(e.endedOn),
       endReason: String(e.endReason ?? '').toUpperCase(),
@@ -791,6 +797,12 @@ export function extractStudentClassJoinHistory(student: ServerStudentRecord | nu
       isTransfer: Boolean(matchedTransferFrom),
       fromClassName: matchedTransferFrom?.className || undefined,
       className: enr.className || undefined,
+      classId: enr.classId || undefined,
+      endedOn: enr.endedOn || undefined,
+      endReason: enr.endReason || undefined,
+      subjectId: enr.subjectId || undefined,
+      subjectName: enr.subjectName || undefined,
+      mathParts: enr.mathParts,
     };
 
     allJoins.push(info);
@@ -1030,6 +1042,8 @@ export function parseMonthlyCalendarAndExclusions(params: {
     }
   }
 
+  // Original date of sessions moved within this month, keyed by `class|new date`
+  const inMonthMoveOrigins = new Map<string, string>();
   const seenCalendarKeys = new Set<string>();
   const visitEntry = (raw: unknown, parentDate?: string) => {
     if (!raw || typeof raw !== 'object') return;
@@ -1077,6 +1091,8 @@ export function parseMonthlyCalendarAndExclusions(params: {
       return;
     }
 
+    if (movedToDate) inMonthMoveOrigins.set(`${clsKey}|${movedToDate}`, date);
+
     // If a session from OUTSIDE this month was moved INTO this month, count it as an extra in-month date
     if (movedFromDate && (movedFromDate < params.monthFrom || movedFromDate > params.monthTo) && date >= params.monthFrom && date <= params.monthTo) {
       const arr = movedInDatesByClass.get(clsKey) ?? [];
@@ -1123,6 +1139,14 @@ export function parseMonthlyCalendarAndExclusions(params: {
     }
   }
 
+  for (const [clsKey, items] of calendarMainSessionsByClass) {
+    for (const item of items) {
+      if (!item.movedFromDate) {
+        item.movedFromDate = inMonthMoveOrigins.get(`${clsKey}|${item.date}`) ?? '';
+      }
+    }
+  }
+
   return { excludedByClass, movedInDatesByClass, calendarMainSessionsByClass };
 }
 
@@ -1135,6 +1159,81 @@ function normalizeWeekdayToJsDay(rawWeekday: number, usesVn2To8: boolean): numbe
 }
 
 /**
+ * Finds when a class timetable changed inside the month.
+ * - `replacedOn`: first day of the newest active slots. Only known when every active slot is dated;
+ *   deactivated slots are valid strictly before it (this ignores slots entered by mistake and
+ *   replaced by a back-dated correction).
+ * - `calendarUntil`: before this day the dated class calendar may complete the timetable.
+ * - `changedOn`: latest sign of a change, even if it cannot be dated reliably.
+ */
+function findTimetableChange(
+  schedules: ServerClassSchedule[],
+  monthFrom: string,
+  monthTo: string,
+): { replacedOn: string; calendarUntil: string; changedOn: string } {
+  const latest = (dates: string[]) =>
+    dates.filter((d) => d > monthFrom && d <= monthTo).sort().pop() ?? '';
+  const active = schedules.filter((s) => s.isActive !== false);
+  const activeStarts = active.map((s) => toIsoDatePrefix(s.startsOn));
+  const allDated = active.length > 0 && activeStarts.every(Boolean);
+  const newestStart = latest(activeStarts);
+  const afterEnded = latest(
+    schedules
+      .filter((s) => s.isActive === false && toIsoDatePrefix(s.endedOn))
+      .map((s) => shiftIsoDate(toIsoDatePrefix(s.endedOn), 1)),
+  );
+  const changedOn = newestStart > afterEnded ? newestStart : afterEnded;
+  return {
+    replacedOn: allDated ? newestStart : '',
+    calendarUntil: allDated ? changedOn : '',
+    changedOn,
+  };
+}
+
+/**
+ * Compares sessions actually taught before a mid-month timetable change with the sessions the
+ * timetable yields for the same days. Returns null when nothing is missing.
+ */
+export function findMissingSessionsBeforeTimetableChange(params: {
+  schedules: ServerClassSchedule[];
+  yearMonth: string;
+  attendanceSessions: ServerMonthlyAttendanceSession[];
+  excludedKeys?: Set<string> | null;
+  movedInDates?: string[] | null;
+  fallbackCalendarSessions?: CalendarSessionItem[] | null;
+}): { changedOn: string; taught: number; counted: number } | null {
+  const { from, to } = getMonthDateBounds(params.yearMonth);
+  const { changedOn } = findTimetableChange(params.schedules, from, to);
+  if (!changedOn) return null;
+  const taught = params.attendanceSessions.filter((s) => {
+    const d = toIsoDatePrefix(s?.date);
+    return !s.isExtra && !s.isCatchup && d >= from && d < changedOn;
+  }).length;
+  const counted = countSessionsForEnrollmentInMonth({
+    ...params,
+    enrollment: { startsOn: null, endedOn: subtractOneDayIso(changedOn) },
+  });
+  return taught > counted ? { changedOn, taught, counted } : null;
+}
+
+/**
+ * Lists stays overlapping the month in classes missing from the branch's active class list
+ * (closed classes), which class-by-class loading can never see.
+ */
+export function listClosedClassStays(
+  joins: StudentClassJoinInfo[] | null | undefined,
+  activeClassIds: Set<string>,
+  monthFrom: string,
+  monthTo: string,
+): StudentClassJoinInfo[] {
+  return (joins ?? []).filter((j) => {
+    if (!j.classId || activeClassIds.has(j.classId) || !j.endedOn) return false;
+    const lastDay = resolveClassExitEffectiveEndDate({ endedOn: j.endedOn, reason: j.endReason });
+    return j.startsOn <= monthTo && lastDay >= monthFrom && lastDay >= j.startsOn;
+  });
+}
+
+/**
  * Counts exact billable sessions in `yearMonth` for a given schedule set and optional student enrollment.
  * Enforces:
  * 1) Schedule effective date window (`startsOn <= isoDate <= endedOn`) — prevents double-counting old schedules!
@@ -1142,6 +1241,8 @@ function normalizeWeekdayToJsDay(rawWeekday: number, usesVn2To8: boolean): numbe
  * 3) Student enrollment window (`enrollment.startsOn <= isoDate <= enrollment.endedOn`).
  * 4) Math parts filtering (`ALGEBRA` / `GEOMETRY`) when enrollment specifies `mathParts`.
  * 5) Subtraction of `not-taught` and `cancelled-sessions` on exact `(date, shiftId)`.
+ * 6) Mid-month timetable changes: days before the change also use the replaced slots and the
+ *    dated class calendar, because the server may only return the newest slots.
  */
 export function countSessionsForEnrollmentInMonth(params: {
   schedules: ServerClassSchedule[];
@@ -1171,15 +1272,17 @@ export function countSessionsForEnrollmentInMonth(params: {
     return true;
   };
 
-  const validSchedules = (params.schedules || []).filter((s) => {
-    if (!s || s.isActive === false) return false;
-    const w = Number(s.weekday);
-    return Number.isFinite(w);
-  });
+  const knownSchedules = (params.schedules || []).filter(
+    (s) => s && Number.isFinite(Number(s.weekday)),
+  );
+  const activeSchedules = knownSchedules.filter((s) => s.isActive !== false);
+  const replacedSchedules = knownSchedules.filter(
+    (s) => s.isActive === false && toIsoDatePrefix(s.endedOn),
+  );
+  const calList = params.fallbackCalendarSessions ?? [];
 
-  if (validSchedules.length === 0) {
+  if (activeSchedules.length === 0 && (calList.length > 0 || replacedSchedules.length === 0)) {
     // Fallback to detail calendar main sessions when class schedule list is empty
-    const calList = params.fallbackCalendarSessions ?? [];
     if (calList.length === 0) return 0;
     let count = 0;
     for (const item of calList) {
@@ -1190,7 +1293,20 @@ export function countSessionsForEnrollmentInMonth(params: {
     return count;
   }
 
+  const { replacedOn, calendarUntil } = findTimetableChange(knownSchedules, from, to);
+  const validSchedules = [...activeSchedules, ...replacedSchedules];
   const allWeekdays = validSchedules.map((s) => Number(s.weekday));
+
+  // Calendar sessions by their originally planned date (moved-in ones are added separately below)
+  const calendarByDate = new Map<string, CalendarSessionItem[]>();
+  if (calendarUntil) {
+    for (const item of calList) {
+      if (item.movedFromDate && (item.movedFromDate < from || item.movedFromDate > to)) continue;
+      const plannedDate = item.movedFromDate || item.date;
+      if (plannedDate >= calendarUntil) continue;
+      calendarByDate.set(plannedDate, [...(calendarByDate.get(plannedDate) ?? []), item]);
+    }
+  }
   const usesVn2To8 =
     allWeekdays.some((w) => w === 8) && !allWeekdays.some((w) => w === 0 || w === 1);
 
@@ -1209,6 +1325,7 @@ export function countSessionsForEnrollmentInMonth(params: {
     const activeSlotsToday = new Map<string, ServerClassSchedule>();
     for (let i = 0; i < validSchedules.length; i++) {
       const slot = validSchedules[i];
+      if (slot.isActive === false && activeSchedules.length > 0 && isoDate >= replacedOn) continue;
       const slotJsDay = normalizeWeekdayToJsDay(Number(slot.weekday), usesVn2To8);
       if (slotJsDay !== jsDay) continue;
 
@@ -1237,6 +1354,27 @@ export function countSessionsForEnrollmentInMonth(params: {
       }
       total += 1;
     }
+
+    // Days before a timetable change: add dated sessions the returned slots do not explain
+    const slotsComparable = Array.from(activeSlotsToday.keys()).every(
+      (k) => !k.startsWith('t_') && !k.startsWith('idx_'),
+    );
+    const seenShifts = new Set<string>(activeSlotsToday.keys());
+    for (const item of calendarByDate.get(isoDate) ?? []) {
+      if (activeSlotsToday.size > 0 && (!slotsComparable || !item.shiftId || item.movedFromDate)) {
+        continue;
+      }
+      if (seenShifts.has(item.shiftId)) continue;
+      seenShifts.add(item.shiftId);
+      if (mathParts && item.mathTopic && !mathParts.has(item.mathTopic.toUpperCase())) continue;
+      if (
+        excluded &&
+        (excluded.has(`${isoDate}|${item.shiftId}`) || excluded.has(`${isoDate}|*`))
+      ) {
+        continue;
+      }
+      total += 1;
+    }
   }
 
   // Add sessions moved INTO this month from outside this month
@@ -1249,6 +1387,82 @@ export function countSessionsForEnrollmentInMonth(params: {
   }
 
   return total;
+}
+
+/**
+ * Counts timetable sessions of a student's EARLIER, already ended stays in one class
+ * (left, then re-enrolled in the same class). `countedStartIso` is the start of the stay
+ * already counted; earlier stays are clipped before it so no date is counted twice.
+ */
+export function countEarlierStaySessionsInMonth(params: {
+  classId: string;
+  joins: StudentClassJoinInfo[] | null | undefined;
+  countedStartIso: string;
+  mathParts?: string[] | null;
+  schedules: ServerClassSchedule[];
+  yearMonth: string;
+  excludedKeys?: Set<string> | null;
+  movedInDates?: string[] | null;
+  fallbackCalendarSessions?: CalendarSessionItem[] | null;
+}): { sessions: number; stays: Array<{ from: string; to: string }> } {
+  let earliestStartIso = params.countedStartIso;
+  let sessions = 0;
+  const stays: Array<{ from: string; to: string }> = [];
+  if (!earliestStartIso) return { sessions, stays };
+
+  const earlierStays = (params.joins ?? [])
+    .filter((j) => j.classId === params.classId && j.endedOn && j.startsOn < params.countedStartIso)
+    .sort((a, b) => b.startsOn.localeCompare(a.startsOn));
+
+  for (const stay of earlierStays) {
+    if (stay.startsOn >= earliestStartIso) continue;
+    const lastDay = pickEarlierIsoDate(
+      resolveClassExitEffectiveEndDate({ endedOn: stay.endedOn, reason: stay.endReason }),
+      subtractOneDayIso(earliestStartIso),
+    );
+    if (lastDay < stay.startsOn) continue;
+    sessions += countSessionsForEnrollmentInMonth({
+      schedules: params.schedules,
+      yearMonth: params.yearMonth,
+      enrollment: {
+        startsOn: stay.startsOn,
+        endedOn: lastDay,
+        mathParts: stay.mathParts ?? params.mathParts,
+      },
+      excludedKeys: params.excludedKeys,
+      movedInDates: params.movedInDates,
+      fallbackCalendarSessions: params.fallbackCalendarSessions,
+    });
+    stays.push({ from: stay.startsOn, to: lastDay });
+    earliestStartIso = stay.startsOn;
+  }
+
+  return { sessions, stays };
+}
+
+/**
+ * Lists the distinct sessions of `yearMonth` a student was marked present (1) or makeup (5) in.
+ */
+export function listAttendedSessionDatesInMonth(
+  student: ServerMonthlyAttendanceStudent,
+  sessions: ServerMonthlyAttendanceSession[],
+  monthFrom: string,
+  monthTo: string,
+): string[] {
+  const attended = new Set<string>();
+  for (const mark of student.attendances || []) {
+    const status = Number(mark?.status);
+    const sKey = toIdKey(mark?.sessionId);
+    if (sKey && (status === 1 || status === 5)) attended.add(sKey);
+  }
+  const dates: string[] = [];
+  for (const s of sessions || []) {
+    const sKey = toIdKey(s?.id);
+    const sDate = toIsoDatePrefix(s?.date);
+    if (!sKey || !attended.delete(sKey)) continue;
+    if (sDate && sDate >= monthFrom && sDate <= monthTo) dates.push(sDate);
+  }
+  return dates;
 }
 
 /**

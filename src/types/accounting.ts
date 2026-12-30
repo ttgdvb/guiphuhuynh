@@ -86,6 +86,12 @@ export interface StudentClassJoinInfo {
   startsOn: string;
   /** True when the student transferred from another class (endReason === 'TRANSFER') */
   isTransfer: boolean;
+  classId?: string;
+  endedOn?: string;
+  endReason?: string;
+  subjectId?: string;
+  subjectName?: string;
+  mathParts?: string[] | null;
   /** Previous class name if transferred */
   fromClassName?: string;
   /** Target class name */

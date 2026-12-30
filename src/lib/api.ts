@@ -365,6 +365,7 @@ export interface ServerStudentRecord {
     startsOn?: string | null;
     endedOn?: string | null;
     endReason?: string | null;
+    mathParts?: string[] | null;
   }>;
   classes?: Array<{
     id?: ServerId;
