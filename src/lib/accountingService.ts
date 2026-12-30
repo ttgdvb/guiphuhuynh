@@ -250,6 +250,7 @@ export async function listAccountingStudentProfiles(
         fatherPhone: data.fatherPhone || '',
         motherPhone: data.motherPhone || '',
         defaultNote: data.defaultNote || '',
+        joinDate: typeof data.joinDate === 'string' ? data.joinDate : '',
       };
     });
   } catch (error) {
@@ -287,6 +288,7 @@ export async function listAccountingLedgerEntries(
         fullName: String(data.fullName ?? ''),
         fatherPhone: String(data.fatherPhone ?? ''),
         motherPhone: String(data.motherPhone ?? ''),
+        joinDate: String(data.joinDate ?? ''),
         mathSessions: typeof data.mathSessions === 'number' ? data.mathSessions : 0,
         mathAmount: typeof data.mathAmount === 'number' ? data.mathAmount : 0,
         mathOldDebt: typeof data.mathOldDebt === 'number' ? data.mathOldDebt : 0,
@@ -359,6 +361,7 @@ export async function saveAccountingLedgerToFirebase(params: {
       fullName,
       fatherPhone: sanitizeStr(row.fatherPhone, 32),
       motherPhone: sanitizeStr(row.motherPhone, 32),
+      joinDate: sanitizeStr(row.joinDate, 32),
       mathSessions: clampNumber(row.mathSessions, 0, 100),
       mathAmount: clampNumber(row.mathAmount, 0, 1000000),
       mathOldDebt: clampNumber(row.mathOldDebt, -1000000, 1000000),
@@ -405,6 +408,7 @@ export async function saveAccountingLedgerToFirebase(params: {
         const fatherPhone = mutableFields.fatherPhone;
         const motherPhone = mutableFields.motherPhone;
         const defaultNote = mutableFields.note;
+        const joinDate = mutableFields.joinDate;
 
         const changed =
           !existingProfile ||
@@ -412,7 +416,8 @@ export async function saveAccountingLedgerToFirebase(params: {
           existingProfile.fullName !== fullName ||
           existingProfile.fatherPhone !== fatherPhone ||
           existingProfile.motherPhone !== motherPhone ||
-          existingProfile.defaultNote !== defaultNote;
+          existingProfile.defaultNote !== defaultNote ||
+          (existingProfile.joinDate || '') !== joinDate;
 
         if (changed) {
           const profileRef = doc(db, PROFILES_COLLECTION, profileId);
@@ -424,6 +429,7 @@ export async function saveAccountingLedgerToFirebase(params: {
                 fatherPhone,
                 motherPhone,
                 defaultNote,
+                joinDate,
                 updatedAt: serverTimestamp(),
               }),
             );
@@ -437,6 +443,7 @@ export async function saveAccountingLedgerToFirebase(params: {
                 fatherPhone,
                 motherPhone,
                 defaultNote,
+                joinDate,
                 updatedAt: serverTimestamp(),
               }),
             );

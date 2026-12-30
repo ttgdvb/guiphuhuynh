@@ -561,6 +561,80 @@ function toIsoDatePrefix(raw: string | null | undefined): string {
   return m ? m[1] : '';
 }
 
+/**
+ * Normalizes a join date string (ISO YYYY-MM-DD / timestamp or Vietnamese dd/mm/yyyy)
+ * into a sortable ISO date string `YYYY-MM-DD`, or `''` if unparseable.
+ */
+export function parseJoinDateToIso(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(trimmed);
+  if (isoMatch) {
+    const yyyy = isoMatch[1];
+    const mm = isoMatch[2].padStart(2, '0');
+    const dd = isoMatch[3].padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  const vnMatch = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/.exec(trimmed);
+  if (vnMatch) {
+    const dd = vnMatch[1].padStart(2, '0');
+    const mm = vnMatch[2].padStart(2, '0');
+    const yearRaw = vnMatch[3];
+    const yyyy = yearRaw.length === 2 ? `20${yearRaw}` : yearRaw.padStart(4, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  return '';
+}
+
+/**
+ * Formats an ISO or display join date string into compact Vietnamese `dd/mm/yyyy`.
+ */
+export function formatJoinDateDisplay(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+  const iso = parseJoinDateToIso(trimmed);
+  if (iso) {
+    const [yyyy, mm, dd] = iso.split('-');
+    return `${dd}/${mm}/${yyyy}`;
+  }
+  return trimmed.slice(0, 32);
+}
+
+/**
+ * Returns true if the student's join date falls within the given `YYYY-MM` accounting month.
+ */
+export function isJoinedInYearMonth(
+  raw: string | null | undefined,
+  yearMonth: string,
+): boolean {
+  const iso = parseJoinDateToIso(raw);
+  return Boolean(iso && yearMonth && iso.startsWith(yearMonth));
+}
+
+export function pickEarlierIsoDate(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string {
+  const isoA = parseJoinDateToIso(a);
+  const isoB = parseJoinDateToIso(b);
+  if (!isoA) return isoB;
+  if (!isoB) return isoA;
+  return isoA <= isoB ? isoA : isoB;
+}
+
+export function pickLaterIsoDate(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string {
+  const isoA = parseJoinDateToIso(a);
+  const isoB = parseJoinDateToIso(b);
+  if (!isoA) return isoB;
+  if (!isoB) return isoA;
+  return isoA >= isoB ? isoA : isoB;
+}
+
 function subtractOneDayIso(isoDate: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!m) return isoDate;
@@ -1048,6 +1122,7 @@ export function createBlankLedgerRow(
     fullName,
     fatherPhone: '',
     motherPhone: '',
+    joinDate: '',
     mathSessions: 0,
     mathAmount: 0,
     mathOldDebt: 0,
@@ -1112,6 +1187,30 @@ export function sortLedgerRowsByName(rows: AccountingLedgerRow[]): AccountingLed
   };
   return [...rows]
     .sort((a, b) => getLastNameKey(a.fullName).localeCompare(getLastNameKey(b.fullName), 'vi'))
+    .map((row, idx) => ({ ...row, sortOrder: idx + 1 }));
+}
+
+export function sortLedgerRowsByJoinDate(
+  rows: AccountingLedgerRow[],
+  direction: 'newest' | 'oldest' = 'newest',
+  resolveJoinDate?: (row: AccountingLedgerRow) => string,
+): AccountingLedgerRow[] {
+  const getLastNameKey = (fullName: string) => {
+    const parts = fullName.trim().split(/\s+/);
+    if (parts.length <= 1) return fullName.trim();
+    return `${parts[parts.length - 1]} ${fullName.trim()}`;
+  };
+  return [...rows]
+    .sort((a, b) => {
+      const isoA = parseJoinDateToIso(resolveJoinDate ? resolveJoinDate(a) : a.joinDate);
+      const isoB = parseJoinDateToIso(resolveJoinDate ? resolveJoinDate(b) : b.joinDate);
+      if (isoA && !isoB) return -1;
+      if (!isoA && isoB) return 1;
+      if (isoA && isoB && isoA !== isoB) {
+        return direction === 'newest' ? isoB.localeCompare(isoA) : isoA.localeCompare(isoB);
+      }
+      return getLastNameKey(a.fullName).localeCompare(getLastNameKey(b.fullName), 'vi');
+    })
     .map((row, idx) => ({ ...row, sortOrder: idx + 1 }));
 }
 
@@ -1193,15 +1292,20 @@ export function aggregateMonthlyAttendanceToDate(params: {
       if (!studentKey) continue;
       const fullName = (st.fullName || '').trim();
       const exitInfo = normalizeClassExitInfo(st.classExit);
+      const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
 
       let tally = byStudentId[studentKey];
       if (!tally) {
         tally = createEmptyStudentAttendanceTally(studentKey, fullName);
+        if (joinIso) tally.joinDate = joinIso;
         if (exitInfo) tally.classExit = exitInfo;
         byStudentId[studentKey] = tally;
       } else {
         if (!tally.fullName && fullName) {
           tally.fullName = fullName;
+        }
+        if (joinIso) {
+          tally.joinDate = pickEarlierIsoDate(tally.joinDate, joinIso);
         }
         if (exitInfo && (!tally.classExit || exitInfo.endedOn > tally.classExit.endedOn)) {
           tally.classExit = exitInfo;

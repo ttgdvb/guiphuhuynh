@@ -39,6 +39,7 @@ export interface AccountingStudentProfile {
   fatherPhone: string;
   motherPhone: string;
   defaultNote: string;
+  joinDate?: string;
 }
 
 export interface AccountingLedgerRow {
@@ -47,6 +48,7 @@ export interface AccountingLedgerRow {
   fullName: string;
   fatherPhone: string;
   motherPhone: string;
+  joinDate?: string;
   mathSessions: number;
   mathAmount: number;
   mathOldDebt: number;
@@ -105,6 +107,7 @@ export interface StudentAttendanceTally {
   studentKey: string;
   fullName: string;
   bySubject: Record<AccountingSubjectKey, SubjectAttendanceBreakdown>;
+  joinDate?: string | null;
   classExit?: StudentClassExitInfo | null;
 }
 

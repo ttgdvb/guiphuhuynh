@@ -152,6 +152,7 @@ service cloud.firestore {
         'fatherPhone',
         'motherPhone',
         'defaultNote',
+        'joinDate',
         'updatedAt'
       ]) &&
       data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 64 && data.branchId.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -161,6 +162,7 @@ service cloud.firestore {
       data.fatherPhone is string && data.fatherPhone.size() <= 32 &&
       data.motherPhone is string && data.motherPhone.size() <= 32 &&
       data.defaultNote is string && data.defaultNote.size() <= 200 &&
+      (!('joinDate' in data) || (data.joinDate is string && data.joinDate.size() <= 32)) &&
       data.updatedAt is timestamp;
     }
 
@@ -206,6 +208,7 @@ service cloud.firestore {
         'fullName',
         'fatherPhone',
         'motherPhone',
+        'joinDate',
         'mathSessions',
         'mathAmount',
         'mathOldDebt',
@@ -237,6 +240,7 @@ service cloud.firestore {
       data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 150 &&
       data.fatherPhone is string && data.fatherPhone.size() <= 32 &&
       data.motherPhone is string && data.motherPhone.size() <= 32 &&
+      (!('joinDate' in data) || (data.joinDate is string && data.joinDate.size() <= 32)) &&
       isValidNumberRange(data.mathSessions, 0, 100) &&
       isValidNumberRange(data.mathAmount, 0, 1000000) &&
       isValidNumberRange(data.mathOldDebt, -1000000, 1000000) &&
@@ -417,6 +421,7 @@ service cloud.firestore {
           'fatherPhone',
           'motherPhone',
           'defaultNote',
+          'joinDate',
           'updatedAt'
         ]);
 
@@ -448,6 +453,7 @@ service cloud.firestore {
           'fullName',
           'fatherPhone',
           'motherPhone',
+          'joinDate',
           'mathSessions',
           'mathAmount',
           'mathOldDebt',

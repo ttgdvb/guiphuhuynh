@@ -246,6 +246,11 @@
           "description": "Ghi chú cố định (ví dụ 70% học phí).",
           "maxLength": 200
         },
+        "joinDate": {
+          "type": "string",
+          "description": "Ngày nhập học của học sinh (dd/mm/yyyy hoặc YYYY-MM-DD).",
+          "maxLength": 32
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -309,6 +314,11 @@
         "motherPhone": {
           "type": "string",
           "description": "Số điện thoại Mẹ.",
+          "maxLength": 32
+        },
+        "joinDate": {
+          "type": "string",
+          "description": "Ngày nhập học của học sinh (dd/mm/yyyy hoặc YYYY-MM-DD).",
           "maxLength": 32
         },
         "mathSessions": {

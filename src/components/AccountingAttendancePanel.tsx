@@ -18,9 +18,12 @@ import {
   computeSubjectAmount,
   createBlankLedgerRow,
   formatClassExitBadge,
+  formatJoinDateDisplay,
   formatMonthHeading,
   formatNumberDisplay,
+  isJoinedInYearMonth,
   normalizeNameKey,
+  parseJoinDateToIso,
 } from '../lib/accountingLogic';
 import { formatDisplayDate, getTodayVietnamDate } from '../lib/reportLogic';
 import type {
@@ -35,11 +38,14 @@ import type {
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
 
+export type AttendedBillingSortMode = 'name_asc' | 'join_newest' | 'join_oldest' | 'attended_desc';
+
 export interface AttendedBillingRow {
   studentKey: string;
   fullName: string;
   fatherPhone: string;
   motherPhone: string;
+  joinDate: string;
   note: string;
   inLedger: boolean;
   classExit?: StudentClassExitInfo | null;
@@ -81,7 +87,10 @@ export interface BuildAttendedBillingParams {
   isNonMathFilter?: boolean;
   allMathRosterIds?: Set<string> | null;
   allMathRosterNames?: Set<string> | null;
+  joinDateByStudent?: Record<string, string>;
+  scopedClassJoinDates?: Record<string, string> | null;
   exitInfoByStudent?: Record<string, StudentClassExitInfo>;
+  sortMode?: AttendedBillingSortMode;
 }
 
 function getLastNameSortKey(fullName: string): string {
@@ -124,7 +133,10 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
     isNonMathFilter,
     allMathRosterIds,
     allMathRosterNames,
+    joinDateByStudent,
+    scopedClassJoinDates,
     exitInfoByStudent,
+    sortMode = 'name_asc',
   } = params;
 
   const countOptions = { includeMakeup, includeSupplementary };
@@ -151,6 +163,14 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       ledgerRow?.fatherPhone || serverPhones?.fatherPhone || profile?.fatherPhone || '';
     const motherPhone =
       ledgerRow?.motherPhone || serverPhones?.motherPhone || profile?.motherPhone || '';
+    const joinDate = formatJoinDateDisplay(
+      ledgerRow?.joinDate ||
+        scopedClassJoinDates?.[studentKey] ||
+        tally?.joinDate ||
+        joinDateByStudent?.[studentKey] ||
+        profile?.joinDate ||
+        '',
+    );
 
     const note =
       studentKey in noteOverrides
@@ -217,6 +237,7 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       fullName,
       fatherPhone,
       motherPhone,
+      joinDate,
       note,
       inLedger: Boolean(ledgerRow),
       classExit: tally?.classExit ?? ledgerRow?.exitInfo ?? exitInfoByStudent?.[studentKey] ?? null,
@@ -282,13 +303,24 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
     if (norm) normToKey.set(norm, tally.studentKey);
   }
 
-  return Array.from(map.values()).sort((a, b) =>
-    getLastNameSortKey(a.fullName).localeCompare(getLastNameSortKey(b.fullName), 'vi'),
-  );
+  return Array.from(map.values()).sort((a, b) => {
+    if (sortMode === 'join_newest' || sortMode === 'join_oldest') {
+      const isoA = parseJoinDateToIso(a.joinDate);
+      const isoB = parseJoinDateToIso(b.joinDate);
+      if (isoA && !isoB) return -1;
+      if (!isoA && isoB) return 1;
+      if (isoA && isoB && isoA !== isoB) {
+        return sortMode === 'join_newest' ? isoB.localeCompare(isoA) : isoA.localeCompare(isoB);
+      }
+    } else if (sortMode === 'attended_desc') {
+      if (b.totalAttended !== a.totalAttended) return b.totalAttended - a.totalAttended;
+    }
+    return getLastNameSortKey(a.fullName).localeCompare(getLastNameSortKey(b.fullName), 'vi');
+  });
 }
 
 /**
- * Converts attended billing rows into standard 21-column AccountingLedgerRow items
+ * Converts attended billing rows into standard AccountingLedgerRow items
  * so they can be exported using the exact Việt Bắc PDF/Excel accounting template.
  */
 export function convertAttendedBillingToLedgerRows(
@@ -301,6 +333,7 @@ export function convertAttendedBillingToLedgerRows(
       ...blank,
       fatherPhone: row.fatherPhone,
       motherPhone: row.motherPhone,
+      joinDate: row.joinDate,
       mathSessions: row.counts.math,
       mathAmount: row.amounts.math,
       mathOldDebt: includeOldDebt ? row.oldDebts.math : 0,
@@ -359,6 +392,8 @@ interface AccountingAttendancePanelProps {
   onIncludeOldDebtChange: (next: boolean) => void;
   onlyWithAttendance: boolean;
   onOnlyWithAttendanceChange: (next: boolean) => void;
+  sortMode: AttendedBillingSortMode;
+  onSortModeChange: (next: AttendedBillingSortMode) => void;
   onNoteOverrideChange: (studentKey: string, nextNote: string) => void;
   loading: boolean;
   onRefresh: () => void;
@@ -387,6 +422,8 @@ export function AccountingAttendancePanel({
   onIncludeOldDebtChange,
   onlyWithAttendance,
   onOnlyWithAttendanceChange,
+  sortMode,
+  onSortModeChange,
   onNoteOverrideChange,
   loading,
   onRefresh,
@@ -408,7 +445,7 @@ export function AccountingAttendancePanel({
     return billingRows.filter((r) => {
       if (onlyWithAttendance && r.totalAttended === 0) return false;
       if (q) {
-        const hay = `${r.fullName} ${r.fatherPhone} ${r.motherPhone} ${r.note}`.toLowerCase();
+        const hay = `${r.fullName} ${r.fatherPhone} ${r.motherPhone} ${r.joinDate} ${r.note}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -482,6 +519,7 @@ export function AccountingAttendancePanel({
           fullName: r.fullName,
           fatherPhone: r.fatherPhone,
           motherPhone: r.motherPhone,
+          joinDate: r.joinDate,
           mathAttended: r.counts.math,
           mathAmount: r.amounts.math,
           mathScheduled: r.scheduled.math,
@@ -626,6 +664,22 @@ export function AccountingAttendancePanel({
               </button>
             )}
           </div>
+
+          <select
+            value={sortMode}
+            onChange={(e) => onSortModeChange(e.target.value as AttendedBillingSortMode)}
+            aria-label="Sắp xếp danh sách tính tiền theo buổi đã học"
+            className={`h-8 rounded-lg border px-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-600 ${
+              sortMode === 'join_newest' || sortMode === 'join_oldest'
+                ? 'border-teal-600 bg-teal-50/70 text-teal-900'
+                : 'border-slate-300 bg-white text-slate-800'
+            }`}
+          >
+            <option value="name_asc">Sắp xếp: Tên A-Z</option>
+            <option value="join_newest">Sắp xếp: Mới nhập học trước</option>
+            <option value="join_oldest">Sắp xếp: Nhập học cũ nhất</option>
+            <option value="attended_desc">Sắp xếp: Nhiều buổi nhất</option>
+          </select>
 
           <label className="inline-flex items-center gap-1.5 text-slate-700 select-none whitespace-nowrap">
             <input
@@ -806,6 +860,12 @@ export function AccountingAttendancePanel({
                 >
                   Họ tên học sinh
                 </th>
+                <th
+                  rowSpan={2}
+                  className="px-2 py-2 text-center font-semibold min-w-[92px] border-r border-slate-200 whitespace-nowrap"
+                >
+                  Ngày nhập học
+                </th>
                 {SLOT_KEYS.map((slotKey) => {
                   const unitPrice = getUnitPriceForSlot(config, slotKey);
                   return (
@@ -880,7 +940,7 @@ export function AccountingAttendancePanel({
               {filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={includeOldDebt ? 16 : 14}
+                    colSpan={includeOldDebt ? 17 : 15}
                     className="px-4 py-10 text-center text-slate-500"
                   >
                     Chưa có học sinh nào khớp bộ lọc trong khoảng thời gian này.
@@ -896,6 +956,7 @@ export function AccountingAttendancePanel({
                     .join(' · ');
 
                   const exitBadge = formatClassExitBadge(row.classExit);
+                  const isNewThisMonth = isJoinedInYearMonth(row.joinDate, yearMonth);
                   return (
                     <tr key={row.studentKey} className="hover:bg-slate-50/80">
                       <td className="px-2 py-2 text-center font-mono-tabular text-slate-500 border-r border-slate-100">
@@ -915,6 +976,18 @@ export function AccountingAttendancePanel({
                         {phones && (
                           <div className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
                             {phones}
+                          </div>
+                        )}
+                      </td>
+                      <td
+                        className={`px-2 py-2 text-center font-mono-tabular text-[11.5px] border-r border-slate-200 whitespace-nowrap ${
+                          isNewThisMonth ? 'bg-teal-50/60 text-teal-900 font-semibold' : 'text-slate-700'
+                        }`}
+                      >
+                        <div>{row.joinDate || <span className="text-slate-300">—</span>}</div>
+                        {isNewThisMonth && (
+                          <div className="text-[9.5px] font-sans font-semibold text-teal-700 leading-tight mt-0.5">
+                            Mới
                           </div>
                         )}
                       </td>
@@ -1033,7 +1106,7 @@ export function AccountingAttendancePanel({
             {filteredRows.length > 0 && (
               <tfoot className="sticky bottom-0 bg-slate-100 border-t-2 border-slate-300 font-semibold text-slate-900">
                 <tr>
-                  <td colSpan={2} className="px-3 py-2.5 text-left border-r border-slate-200">
+                  <td colSpan={3} className="px-3 py-2.5 text-left border-r border-slate-200">
                     Tổng cộng ({summary.studentsWithAttendance}/{filteredRows.length} HS đã đi học)
                   </td>
                   {SLOT_KEYS.map((slotKey) => (

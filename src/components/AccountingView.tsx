@@ -66,6 +66,7 @@ import {
   extractSubjectLabels,
   formatAccountingListHeading,
   formatClassExitBadge,
+  formatJoinDateDisplay,
   formatMonthHeading,
   formatNumberDisplay,
   formatPhoneClean,
@@ -73,6 +74,7 @@ import {
   getMonthDateBounds,
   getPreviousYearMonth,
   getRowDisplayTotal,
+  isJoinedInYearMonth,
   isLifeSkillsServerClass,
   isMathServerClass,
   isMonthlyAttendanceStudentInMonth,
@@ -80,10 +82,13 @@ import {
   normalizeClassExitInfo,
   normalizeGradeLevel,
   normalizeNameKey,
+  parseJoinDateToIso,
   parseMonthlyCalendarAndExclusions,
+  pickEarlierIsoDate,
   recalculateRowAmounts,
   resolveClassExitEffectiveEndDate,
   resolveSubjectToSlot,
+  sortLedgerRowsByJoinDate,
   sortLedgerRowsByName,
   toThousandVnd,
 } from '../lib/accountingLogic';
@@ -111,6 +116,7 @@ import {
   AccountingAttendancePanel,
   buildAttendedBillingRows,
   convertAttendedBillingToLedgerRows,
+  type AttendedBillingSortMode,
 } from './AccountingAttendancePanel';
 
 interface AccountingViewProps {
@@ -124,7 +130,8 @@ interface AccountingViewProps {
   exporting: boolean;
 }
 
-type PaymentFilter = 'all' | 'unpaid' | 'paid' | 'has_debt' | 'missing_phone';
+type PaymentFilter = 'all' | 'unpaid' | 'paid' | 'has_debt' | 'missing_phone' | 'new_this_month';
+type LedgerSortMode = 'default' | 'join_newest' | 'join_oldest' | 'name_asc';
 type AccountingTaskMode = 'schedule_ledger' | 'attended_billing';
 
 function formatShortDateFromIso(raw: string | null | undefined): string {
@@ -132,6 +139,33 @@ function formatShortDateFromIso(raw: string | null | undefined): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
   if (match) return `${match[3]}/${match[2]}/${match[1]}`;
   return raw.trim().slice(0, 32);
+}
+
+function extractStudentRecordJoinDateIso(st: ServerStudentRecord | undefined | null): string {
+  if (!st) return '';
+  let best = '';
+  if (Array.isArray(st.enrollments)) {
+    for (const enr of st.enrollments) {
+      if (enr?.startsOn) {
+        best = pickEarlierIsoDate(best, parseJoinDateToIso(enr.startsOn));
+      }
+    }
+  }
+  if (best) return best;
+  const candidates = [
+    st.joinedOn,
+    st.joinDate,
+    st.enrolledOn,
+    st.enrolledAt,
+    st.startsOn,
+    st.startDate,
+    st.createdAt,
+  ];
+  for (const raw of candidates) {
+    const iso = parseJoinDateToIso(raw);
+    if (iso) return iso;
+  }
+  return '';
 }
 
 export function AccountingView({
@@ -184,11 +218,17 @@ export function AccountingView({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
+  const [ledgerSortMode, setLedgerSortMode] = useState<LedgerSortMode>('default');
+  const [attendedSortMode, setAttendedSortMode] = useState<AttendedBillingSortMode>('name_asc');
   const [selectedMathClassId, setSelectedMathClassId] = useState<string>('all');
   const [mathClassRosters, setMathClassRosters] = useState<
     Record<string, { studentIds: string[]; normNames: string[] }>
   >({});
   const [exitInfoByStudent, setExitInfoByStudent] = useState<Record<string, StudentClassExitInfo>>(
+    {},
+  );
+  const [joinDateByStudent, setJoinDateByStudent] = useState<Record<string, string>>({});
+  const [joinDateByClass, setJoinDateByClass] = useState<Record<string, Record<string, string>>>(
     {},
   );
   const [loadingMathRosters, setLoadingMathRosters] = useState(false);
@@ -462,6 +502,8 @@ export function AccountingView({
     setAttendanceNoteOverrides({});
     setAttendanceCutoffDate(getTodayVietnamDate());
     setExitInfoByStudent({});
+    setJoinDateByStudent({});
+    setJoinDateByClass({});
     autoFetchedAttendanceKeyRef.current = '';
   }, [selectedBranchId, yearMonth, gradeLevel]);
 
@@ -512,6 +554,8 @@ export function AccountingView({
       try {
         const nextRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
         const nextExitInfo: Record<string, StudentClassExitInfo> = {};
+        const nextJoinByStudent: Record<string, string> = {};
+        const nextJoinByClass: Record<string, Record<string, string>> = {};
 
         await Promise.all(
           classIds.map(async (clsKey) => {
@@ -534,6 +578,7 @@ export function AccountingView({
 
               const idSet = new Set<string>();
               const nameSet = new Set<string>();
+              const classJoinDates: Record<string, string> = {};
 
               if (enrollRes.status === 'fulfilled') {
                 for (const enr of enrollRes.value) {
@@ -543,7 +588,17 @@ export function AccountingView({
                   if (start && start > to) continue;
                   if (end && end < from) continue;
                   const stId = toIdKey(enr.studentId ?? enr.student?.id);
-                  if (stId) idSet.add(stId);
+                  if (stId) {
+                    idSet.add(stId);
+                    const startIso = parseJoinDateToIso(enr.startsOn);
+                    if (startIso) {
+                      classJoinDates[stId] = pickEarlierIsoDate(classJoinDates[stId], startIso);
+                      nextJoinByStudent[stId] = pickEarlierIsoDate(
+                        nextJoinByStudent[stId],
+                        startIso,
+                      );
+                    }
+                  }
                   const fullName = (
                     enr.fullName ||
                     enr.studentName ||
@@ -559,7 +614,17 @@ export function AccountingView({
                 for (const st of students) {
                   if (!st || !isMonthlyAttendanceStudentInMonth(st, sessions, from, to)) continue;
                   const stId = toIdKey(st.studentId);
-                  if (stId) idSet.add(stId);
+                  if (stId) {
+                    idSet.add(stId);
+                    const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
+                    if (joinIso) {
+                      classJoinDates[stId] = pickEarlierIsoDate(classJoinDates[stId], joinIso);
+                      nextJoinByStudent[stId] = pickEarlierIsoDate(
+                        nextJoinByStudent[stId],
+                        joinIso,
+                      );
+                    }
+                  }
                   const fullName = (st.fullName || '').trim();
                   if (fullName) nameSet.add(normalizeNameKey(fullName));
                   const exitInfo = normalizeClassExitInfo(st.classExit);
@@ -576,6 +641,9 @@ export function AccountingView({
                 studentIds: Array.from(idSet),
                 normNames: Array.from(nameSet),
               };
+              if (Object.keys(classJoinDates).length > 0) {
+                nextJoinByClass[clsKey] = classJoinDates;
+              }
             } catch (err) {
               if (err instanceof ApiError && err.status === 401) throw err;
             }
@@ -585,6 +653,18 @@ export function AccountingView({
         setMathClassRosters(nextRosters);
         if (Object.keys(nextExitInfo).length > 0) {
           setExitInfoByStudent((prev) => ({ ...prev, ...nextExitInfo }));
+        }
+        if (Object.keys(nextJoinByStudent).length > 0) {
+          setJoinDateByStudent((prev) => {
+            const merged = { ...prev };
+            for (const [stId, iso] of Object.entries(nextJoinByStudent)) {
+              merged[stId] = pickEarlierIsoDate(merged[stId], iso);
+            }
+            return merged;
+          });
+        }
+        if (Object.keys(nextJoinByClass).length > 0) {
+          setJoinDateByClass((prev) => ({ ...prev, ...nextJoinByClass }));
         }
       } catch {
         // Handled globally for 401 or ignored silently for non-fatal roster load issues
@@ -811,6 +891,28 @@ export function AccountingView({
     return standaloneIds.size;
   }, [rows, hasAnchorRootMode, rosterLookup, supplementaryClassesForGrade, matchesRoster]);
 
+  const scopedClassJoinDates = useMemo(() => {
+    if (selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__') {
+      return joinDateByClass[selectedMathClassId] ?? null;
+    }
+    return null;
+  }, [selectedMathClassId, joinDateByClass]);
+
+  const resolveRowJoinDate = useCallback(
+    (row: AccountingLedgerRow): string => {
+      const explicit = row.joinDate?.trim();
+      if (explicit) return formatJoinDateDisplay(explicit);
+      const fromScoped = scopedClassJoinDates?.[row.studentKey];
+      if (fromScoped) return formatJoinDateDisplay(fromScoped);
+      const fromStudent = joinDateByStudent[row.studentKey];
+      if (fromStudent) return formatJoinDateDisplay(fromStudent);
+      const fromProfile = profilesMap.get(row.studentKey)?.joinDate;
+      if (fromProfile) return formatJoinDateDisplay(fromProfile);
+      return '';
+    },
+    [scopedClassJoinDates, joinDateByStudent, profilesMap],
+  );
+
   // Scope rows to the selected class:
   // - Root class (Toán / Kỹ năng sống): all students in that class, with ALL their subjects merged in the same row.
   // - Non-root class (separate class): ONLY students in that class who do NOT study Toán or Kỹ năng sống.
@@ -828,6 +930,33 @@ export function AccountingView({
     }
     return rows.filter((r) => matchesRoster(r, roster));
   }, [rows, selectedMathClassId, isSelectedSupplementaryClass, rosterLookup, matchesRoster]);
+
+  const sortedClassScopedRows = useMemo(() => {
+    const withResolvedJoin = classScopedRows.map((row) => {
+      const resolved = resolveRowJoinDate(row);
+      if (resolved && resolved !== (row.joinDate ?? '')) {
+        return { ...row, joinDate: resolved };
+      }
+      return row;
+    });
+    if (ledgerSortMode === 'join_newest') {
+      return sortLedgerRowsByJoinDate(withResolvedJoin, 'newest', (r) => r.joinDate ?? '');
+    }
+    if (ledgerSortMode === 'join_oldest') {
+      return sortLedgerRowsByJoinDate(withResolvedJoin, 'oldest', (r) => r.joinDate ?? '');
+    }
+    if (ledgerSortMode === 'name_asc') {
+      return sortLedgerRowsByName(withResolvedJoin);
+    }
+    return withResolvedJoin;
+  }, [classScopedRows, ledgerSortMode, resolveRowJoinDate]);
+
+  const newThisMonthCount = useMemo(
+    () =>
+      classScopedRows.filter((row) => isJoinedInYearMonth(resolveRowJoinDate(row), yearMonth))
+        .length,
+    [classScopedRows, resolveRowJoinDate, yearMonth],
+  );
 
   const attendedBillingRows = useMemo(() => {
     if (!attendanceSnapshot) return [];
@@ -852,6 +981,9 @@ export function AccountingView({
       allMathRosterIds: rosterLookup.allRoot.studentIds,
       allMathRosterNames: rosterLookup.allRoot.normNames,
       exitInfoByStudent,
+      joinDateByStudent,
+      scopedClassJoinDates,
+      sortMode: attendedSortMode,
     });
   }, [
     attendanceSnapshot,
@@ -867,9 +999,12 @@ export function AccountingView({
     attendanceIncludeSupplementary,
     attendanceIncludeOldDebt,
     exitInfoByStudent,
+    joinDateByStudent,
+    scopedClassJoinDates,
+    attendedSortMode,
   ]);
 
-  // Sync export data up to App header CTA (respects active task & Math class filter)
+  // Sync export data up to App header CTA (respects active task, class filter & active sort order)
   const exportPayload = useMemo<AccountingExportInput | null>(() => {
     if (!selectedBranchId) return null;
 
@@ -891,12 +1026,12 @@ export function AccountingView({
       };
     }
 
-    if (classScopedRows.length === 0) return null;
+    if (sortedClassScopedRows.length === 0) return null;
     return {
       branchName: selectedBranch?.name ?? '',
       gradeLevel,
       yearMonth,
-      rows: classScopedRows,
+      rows: sortedClassScopedRows,
       highlightMissingPhone: config.highlightMissingPhone,
       subjectLabels,
       classFilterLabel: activeClassFilterLabel,
@@ -911,7 +1046,7 @@ export function AccountingView({
     selectedBranch,
     gradeLevel,
     yearMonth,
-    classScopedRows,
+    sortedClassScopedRows,
     config.highlightMissingPhone,
     subjectLabels,
     activeClassFilterLabel,
@@ -1185,6 +1320,8 @@ export function AccountingView({
       const enrolledAnyGradeStudentIds = new Set<string>();
       const syncedClassRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
       const syncedExitInfo: Record<string, StudentClassExitInfo> = {};
+      const syncedJoinByStudent: Record<string, string> = {};
+      const syncedJoinByClass: Record<string, Record<string, string>> = {};
 
       const isEnrollmentActiveInMonth = (enr: ServerClassEnrollment): boolean => {
         const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
@@ -1256,6 +1393,7 @@ export function AccountingView({
 
           const classRosterIds = new Set<string>();
           const classRosterNames = new Set<string>();
+          const classJoinDates: Record<string, string> = {};
           const handledInCurrentEnrollments = new Set<string>();
 
           for (const enr of activeEnrollments) {
@@ -1265,6 +1403,18 @@ export function AccountingView({
             handledInCurrentEnrollments.add(studentKey);
             enrolledAnyGradeStudentIds.add(studentKey);
             classRosterIds.add(studentKey);
+
+            const startIso = parseJoinDateToIso(enr.startsOn);
+            if (startIso) {
+              classJoinDates[studentKey] = pickEarlierIsoDate(
+                classJoinDates[studentKey],
+                startIso,
+              );
+              syncedJoinByStudent[studentKey] = pickEarlierIsoDate(
+                syncedJoinByStudent[studentKey],
+                startIso,
+              );
+            }
 
             const name = (enr.fullName || enr.studentName || enr.student?.fullName || '').trim();
             if (name) {
@@ -1312,6 +1462,18 @@ export function AccountingView({
                 if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
                   syncedExitInfo[studentKey] = exitInfo;
                 }
+              }
+
+              const attJoinIso = parseJoinDateToIso(st.classJoin?.startsOn);
+              if (attJoinIso) {
+                classJoinDates[studentKey] = pickEarlierIsoDate(
+                  classJoinDates[studentKey],
+                  attJoinIso,
+                );
+                syncedJoinByStudent[studentKey] = pickEarlierIsoDate(
+                  syncedJoinByStudent[studentKey],
+                  attJoinIso,
+                );
               }
 
               classRosterIds.add(studentKey);
@@ -1363,11 +1525,24 @@ export function AccountingView({
             studentIds: Array.from(classRosterIds),
             normNames: Array.from(classRosterNames),
           };
+          if (Object.keys(classJoinDates).length > 0) {
+            syncedJoinByClass[clsKey] = classJoinDates;
+          }
         }),
       );
 
       setMathClassRosters(syncedClassRosters);
       setExitInfoByStudent(syncedExitInfo);
+      setJoinDateByStudent((prev) => {
+        const merged = { ...prev };
+        for (const [stId, iso] of Object.entries(syncedJoinByStudent)) {
+          merged[stId] = pickEarlierIsoDate(merged[stId], iso);
+        }
+        return merged;
+      });
+      if (Object.keys(syncedJoinByClass).length > 0) {
+        setJoinDateByClass((prev) => ({ ...prev, ...syncedJoinByClass }));
+      }
 
       // Index non-VOID tuition notices (planned sessions per student per dynamic subject slot + previousBalance)
       const noticeSessionsByStudent = new Map<
@@ -1620,6 +1795,14 @@ export function AccountingView({
           base.motherPhone ||
           savedProfile?.motherPhone ||
           '';
+        const fallbackStudentJoinIso = extractStudentRecordJoinDateIso(st);
+        const resolvedJoinRaw =
+          base.joinDate?.trim() ||
+          syncedJoinByStudent[studentKey] ||
+          fallbackStudentJoinIso ||
+          savedProfile?.joinDate ||
+          '';
+        base.joinDate = formatJoinDateDisplay(resolvedJoinRaw);
         base.note = base.note || savedProfile?.defaultNote || '';
         base.exitInfo = syncedExitInfo[studentKey] ?? base.exitInfo ?? null;
 
@@ -1827,6 +2010,7 @@ export function AccountingView({
 
         if (!target.fatherPhone && prev.fatherPhone) target.fatherPhone = prev.fatherPhone;
         if (!target.motherPhone && prev.motherPhone) target.motherPhone = prev.motherPhone;
+        if (!target.joinDate && prev.joinDate) target.joinDate = prev.joinDate;
         if (!target.note && prev.note) target.note = prev.note;
 
         if (unpaid) {
@@ -1906,6 +2090,7 @@ export function AccountingView({
             ...cur,
             fatherPhone: imp.fatherPhone || cur.fatherPhone,
             motherPhone: imp.motherPhone || cur.motherPhone,
+            joinDate: imp.joinDate || cur.joinDate || '',
             mathSessions: imp.mathSessions || cur.mathSessions,
             mathAmount: imp.mathAmount || cur.mathAmount,
             mathOldDebt: imp.mathOldDebt || cur.mathOldDebt,
@@ -2077,6 +2262,7 @@ export function AccountingView({
         }
         if (shouldLoadPhones && studentsRes.status === 'fulfilled' && studentsRes.value) {
           const nextPhones = new Map<string, { fatherPhone: string; motherPhone: string }>();
+          const studentRecordJoins: Record<string, string> = {};
           for (const st of studentsRes.value) {
             const stKey = toIdKey(st.id);
             if (!stKey) continue;
@@ -2085,8 +2271,21 @@ export function AccountingView({
             if (fPhone || mPhone) {
               nextPhones.set(stKey, { fatherPhone: fPhone, motherPhone: mPhone });
             }
+            const joinIso = extractStudentRecordJoinDateIso(st);
+            if (joinIso) {
+              studentRecordJoins[stKey] = pickEarlierIsoDate(studentRecordJoins[stKey], joinIso);
+            }
           }
           setServerPhoneMap(nextPhones);
+          if (Object.keys(studentRecordJoins).length > 0) {
+            setJoinDateByStudent((prev) => {
+              const merged = { ...prev };
+              for (const [stId, iso] of Object.entries(studentRecordJoins)) {
+                merged[stId] = pickEarlierIsoDate(merged[stId], iso);
+              }
+              return merged;
+            });
+          }
           phoneLoadedBranchRef.current = selectedBranchId;
         }
       }
@@ -2161,21 +2360,31 @@ export function AccountingView({
         }),
       );
 
-      // Keep class rosters & exit metadata in sync with fetched monthly attendance
+      // Keep class rosters, join dates & exit metadata in sync with fetched monthly attendance
       const { from: monthFrom, to: monthTo } = getMonthDateBounds(yearMonth);
       const attendedExitUpdates: Record<string, StudentClassExitInfo> = {};
+      const attendedJoinUpdates: Record<string, string> = {};
+      const attendedClassJoinUpdates: Record<string, Record<string, string>> = {};
       setMathClassRosters((prev) => {
         const next = { ...prev };
         for (const item of classResults) {
           const cur = next[item.classId];
           const idSet = new Set<string>(cur?.studentIds ?? []);
           const nameSet = new Set<string>(cur?.normNames ?? []);
+          const classJoins: Record<string, string> = {};
           for (const st of item.data.students || []) {
             if (!st || !isMonthlyAttendanceStudentInMonth(st, item.data.sessions, monthFrom, monthTo)) {
               continue;
             }
             const stId = toIdKey(st.studentId);
-            if (stId) idSet.add(stId);
+            if (stId) {
+              idSet.add(stId);
+              const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
+              if (joinIso) {
+                classJoins[stId] = pickEarlierIsoDate(classJoins[stId], joinIso);
+                attendedJoinUpdates[stId] = pickEarlierIsoDate(attendedJoinUpdates[stId], joinIso);
+              }
+            }
             const nm = (st.fullName || '').trim();
             if (nm) nameSet.add(normalizeNameKey(nm));
             const exitInfo = normalizeClassExitInfo(st.classExit);
@@ -2190,11 +2399,26 @@ export function AccountingView({
             studentIds: Array.from(idSet),
             normNames: Array.from(nameSet),
           };
+          if (Object.keys(classJoins).length > 0) {
+            attendedClassJoinUpdates[item.classId] = classJoins;
+          }
         }
         return next;
       });
       if (Object.keys(attendedExitUpdates).length > 0) {
         setExitInfoByStudent((prev) => ({ ...prev, ...attendedExitUpdates }));
+      }
+      if (Object.keys(attendedJoinUpdates).length > 0) {
+        setJoinDateByStudent((prev) => {
+          const merged = { ...prev };
+          for (const [stId, iso] of Object.entries(attendedJoinUpdates)) {
+            merged[stId] = pickEarlierIsoDate(merged[stId], iso);
+          }
+          return merged;
+        });
+      }
+      if (Object.keys(attendedClassJoinUpdates).length > 0) {
+        setJoinDateByClass((prev) => ({ ...prev, ...attendedClassJoinUpdates }));
       }
 
       const cutoff = attendanceCutoffDate || getTodayVietnamDate();
@@ -2285,6 +2509,7 @@ export function AccountingView({
         ...row,
         fatherPhone: row.fatherPhone || match.fatherPhone,
         motherPhone: row.motherPhone || match.motherPhone,
+        joinDate: row.joinDate || match.joinDate || '',
         note: match.note,
         mathSessions: match.counts.math,
         mathAmount: match.amounts.math,
@@ -2309,6 +2534,7 @@ export function AccountingView({
       );
       blank.fatherPhone = item.fatherPhone;
       blank.motherPhone = item.motherPhone;
+      blank.joinDate = item.joinDate || '';
       blank.note = item.note;
       blank.mathSessions = item.counts.math;
       blank.mathAmount = item.amounts.math;
@@ -2340,12 +2566,18 @@ export function AccountingView({
 
     try {
       const updatedBy = user.fullName || user.username || '';
+      const rowsToSave = rows.map((row) => {
+        const resolvedJoin = resolveRowJoinDate(row);
+        return resolvedJoin && resolvedJoin !== (row.joinDate ?? '')
+          ? { ...row, joinDate: resolvedJoin }
+          : row;
+      });
       const [result] = await Promise.all([
         saveAccountingLedgerToFirebase({
           branchId: selectedBranchId,
           yearMonth,
           gradeLevel,
-          rows,
+          rows: rowsToSave,
           removedStudentKeys: removedKeys,
           existingProfileMap: profilesMap,
           alsoSaveProfiles: true,
@@ -2364,7 +2596,7 @@ export function AccountingView({
         nextMap.set(p.studentKey, p);
       }
       setProfilesMap(nextMap);
-      setRows((prev) => prev.map((r) => ({ ...r, persistedInDb: true })));
+      setRows(rowsToSave.map((r) => ({ ...r, persistedInDb: true })));
       setRemovedKeys([]);
       setHasSavedLayout(true);
       setLayoutDirty(false);
@@ -2484,8 +2716,13 @@ export function AccountingView({
   };
 
   const handleSortByName = () => {
+    setLedgerSortMode('name_asc');
     setRows((prev) => sortLedgerRowsByName(prev));
     setHasUnsavedChanges(true);
+  };
+
+  const handleToggleSortNewestJoin = () => {
+    setLedgerSortMode((prev) => (prev === 'join_newest' ? 'default' : 'join_newest'));
   };
 
   const handleDirectExportExcel = async () => {
@@ -2502,10 +2739,10 @@ export function AccountingView({
     }
   };
 
-  // Filtered view for display (scoped to selected Math class root first, then payment & search)
+  // Filtered view for display (scoped to selected class & active sort first, then payment & search)
   const visibleRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return classScopedRows.filter((row) => {
+    return sortedClassScopedRows.filter((row) => {
       const hasDebt =
         row.mathOldDebt !== 0 ||
         row.chemistryOldDebt !== 0 ||
@@ -2513,19 +2750,22 @@ export function AccountingView({
         row.englishOldDebt !== 0;
       const isPaid = Boolean(row.paidDate.trim());
       const missingPhone = !row.fatherPhone.trim() && !row.motherPhone.trim();
+      const rowJoinDate = row.joinDate ?? '';
+      const isNewThisMonth = isJoinedInYearMonth(rowJoinDate, yearMonth);
 
       if (paymentFilter === 'unpaid' && isPaid) return false;
       if (paymentFilter === 'paid' && !isPaid) return false;
       if (paymentFilter === 'has_debt' && !hasDebt) return false;
       if (paymentFilter === 'missing_phone' && !missingPhone) return false;
+      if (paymentFilter === 'new_this_month' && !isNewThisMonth) return false;
 
       if (q) {
-        const hay = `${row.fullName} ${row.fatherPhone} ${row.motherPhone} ${row.note} ${row.collector} ${row.payer}`.toLowerCase();
+        const hay = `${row.fullName} ${row.fatherPhone} ${row.motherPhone} ${rowJoinDate} ${row.note} ${row.collector} ${row.payer}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [classScopedRows, searchQuery, paymentFilter]);
+  }, [sortedClassScopedRows, searchQuery, paymentFilter, yearMonth]);
 
   const totals = useMemo(() => {
     let totalDue = 0;
@@ -3205,9 +3445,43 @@ export function AccountingView({
                 <option value="all">Tất cả ({classScopedRows.length} HS)</option>
                 <option value="unpaid">Chưa thu ({classScopedRows.length - totals.paidCount})</option>
                 <option value="paid">Đã thu ({totals.paidCount})</option>
+                <option value="new_this_month">
+                  Mới nhập học tháng này ({newThisMonthCount})
+                </option>
                 <option value="has_debt">Có nợ cũ</option>
                 <option value="missing_phone">Thiếu cả 2 SĐT</option>
               </select>
+
+              <select
+                value={ledgerSortMode}
+                onChange={(e) => setLedgerSortMode(e.target.value as LedgerSortMode)}
+                aria-label="Sắp xếp danh sách học sinh"
+                className={`h-8 rounded-lg border px-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-600 ${
+                  ledgerSortMode === 'join_newest' || ledgerSortMode === 'join_oldest'
+                    ? 'border-teal-600 bg-teal-50/70 text-teal-900 font-semibold'
+                    : 'border-slate-300 bg-white text-slate-800'
+                }`}
+              >
+                <option value="default">Sắp xếp: Thứ tự sổ</option>
+                <option value="join_newest">Sắp xếp: Mới nhập học trước</option>
+                <option value="join_oldest">Sắp xếp: Nhập học cũ nhất</option>
+                <option value="name_asc">Sắp xếp: Tên A-Z</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={handleToggleSortNewestJoin}
+                disabled={classScopedRows.length < 2}
+                title="Đưa học sinh mới nhập học nhất lên đầu bảng"
+                className={`h-8 inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap ${
+                  ledgerSortMode === 'join_newest'
+                    ? 'border-teal-600 bg-teal-50 text-teal-800 font-semibold'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <ArrowDownUp className="w-3.5 h-3.5" aria-hidden="true" />
+                Mới nhập học
+              </button>
 
               <button
                 type="button"
@@ -3293,6 +3567,8 @@ export function AccountingView({
           onIncludeOldDebtChange={setAttendanceIncludeOldDebt}
           onlyWithAttendance={attendanceOnlyWithSessions}
           onOnlyWithAttendanceChange={setAttendanceOnlyWithSessions}
+          sortMode={attendedSortMode}
+          onSortModeChange={setAttendedSortMode}
           onNoteOverrideChange={(studentKey, nextNote) =>
             setAttendanceNoteOverrides((prev) => ({ ...prev, [studentKey]: nextNote }))
           }
@@ -3358,7 +3634,7 @@ export function AccountingView({
                   {/* Row 1 */}
                   <tr>
                     <th
-                      colSpan={4}
+                      colSpan={5}
                       rowSpan={2}
                       className="border-r border-b border-slate-500 px-3 py-2 text-center font-bold text-sm bg-white whitespace-nowrap"
                     >
@@ -3414,6 +3690,12 @@ export function AccountingView({
                       className="border-r border-b border-slate-500 px-2 py-1 text-center font-bold min-w-[148px]"
                     >
                       SĐT
+                    </th>
+                    <th
+                      rowSpan={3}
+                      className="border-r border-b border-slate-500 px-1.5 py-1 text-center font-bold min-w-[96px]"
+                    >
+                      Ngày nhập học
                     </th>
                     {SLOT_KEYS.map((slotKey) => (
                       <th
@@ -3503,7 +3785,7 @@ export function AccountingView({
                   {visibleRows.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={22}
+                        colSpan={23}
                         className="px-4 py-10 text-center font-sans text-xs text-slate-500 bg-slate-50/40"
                       >
                         <div className="flex flex-col items-center gap-2">
@@ -3654,6 +3936,41 @@ export function AccountingView({
                               </button>
                             </div>
                           </td>
+
+                          {/* Ngày nhập học */}
+                          {(() => {
+                            const joinDisplay = row.joinDate ?? '';
+                            const isNewJoin = isJoinedInYearMonth(joinDisplay, yearMonth);
+                            return (
+                              <td
+                                rowSpan={2}
+                                className={`border-r border-b border-slate-400 px-1 py-0.5 align-middle ${
+                                  isNewJoin ? 'bg-teal-50/70' : ''
+                                }`}
+                              >
+                                <input
+                                  type="text"
+                                  value={joinDisplay}
+                                  onChange={(e) =>
+                                    updateRow(row.studentKey, (r) => ({
+                                      ...r,
+                                      joinDate: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="dd/mm/yyyy"
+                                  aria-label={`Ngày nhập học của ${row.fullName}`}
+                                  className={`w-full h-7 px-1 rounded bg-transparent text-center font-mono-tabular text-[12px] placeholder:text-slate-300 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 ${
+                                    isNewJoin ? 'font-semibold text-teal-800' : 'text-slate-800'
+                                  }`}
+                                />
+                                {isNewJoin && (
+                                  <div className="text-center font-sans text-[10px] font-semibold text-teal-700 leading-none pb-0.5">
+                                    Mới
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })()}
 
                           {/* 4 Subjects: Toán, Hoá học, Vật Lý, Tiếng Anh */}
                           {(

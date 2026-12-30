@@ -330,6 +330,13 @@ export interface ServerStudentRecord {
   fullName: string;
   gradeLevel?: string | number | null;
   status?: string | null;
+  joinedOn?: string | null;
+  joinDate?: string | null;
+  enrolledOn?: string | null;
+  enrolledAt?: string | null;
+  startsOn?: string | null;
+  startDate?: string | null;
+  createdAt?: string | null;
   fatherName?: string | null;
   fatherPhone?: string | null;
   motherName?: string | null;
