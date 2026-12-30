@@ -7,6 +7,7 @@ import type {
   AccountingSubjectSlots,
   StudentAttendanceTally,
   StudentClassExitInfo,
+  StudentClassJoinInfo,
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
 import {
@@ -19,6 +20,7 @@ import {
   type ServerMonthlyAttendanceResponse,
   type ServerMonthlyAttendanceSession,
   type ServerMonthlyAttendanceStudent,
+  type ServerStudentRecord,
   type ServerSubject,
   type ServerTuitionSettings,
 } from './api';
@@ -677,9 +679,238 @@ export function formatClassExitBadge(classExit?: StudentClassExitInfo | null): s
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(classExit.endedOn);
   const shortDate = m ? `${m[3]}/${m[2]}` : classExit.endedOn;
   if (String(classExit.reason ?? '').toUpperCase() === 'TRANSFER') {
-    return `Chuyển lớp ${shortDate}`;
+    return `Chuyển đi ${shortDate}`;
   }
   return `Nghỉ từ ${shortDate}`;
+}
+
+function diffIsoDays(earlierIso: string, laterIso: string): number | null {
+  const mA = /^(\d{4})-(\d{2})-(\d{2})$/.exec(earlierIso);
+  const mB = /^(\d{4})-(\d{2})-(\d{2})$/.exec(laterIso);
+  if (!mA || !mB) return null;
+  const msA = Date.UTC(Number(mA[1]), Number(mA[2]) - 1, Number(mA[3]));
+  const msB = Date.UTC(Number(mB[1]), Number(mB[2]) - 1, Number(mB[3]));
+  return Math.round((msB - msA) / 86_400_000);
+}
+
+/**
+ * Extracts a student's TRUE admission date ("Ngày nhập học" / "Ngày bắt đầu học")
+ * from Việt Bắc's student record — strictly distinct from per-class `startsOn` / transfer dates.
+ *
+ * Priority:
+ * 1) `student.firstStartedOn` (official "Ngày bắt đầu học" in Việt Bắc student profile)
+ * 2) Earliest `studyPeriods[].startedOn` ("Các đợt học tại cơ sở")
+ * 3) When `isFullDetail === true`, earliest non-CANCELLED enrollment `startsOn` across full history
+ * 4) Explicit student-level admission fields (`joinedOn`, `joinDate`, `enrolledOn`, `enrolledAt`)
+ */
+export function extractStudentAdmissionDateIso(
+  student: ServerStudentRecord | null | undefined,
+  options?: { isFullDetail?: boolean },
+): string {
+  if (!student) return '';
+
+  const firstStarted = parseJoinDateToIso(student.firstStartedOn);
+  if (firstStarted) return firstStarted;
+
+  if (Array.isArray(student.studyPeriods) && student.studyPeriods.length > 0) {
+    let earliestPeriod = '';
+    for (const p of student.studyPeriods) {
+      const iso = parseJoinDateToIso(p?.startedOn);
+      if (iso) {
+        earliestPeriod = pickEarlierIsoDate(earliestPeriod, iso);
+      }
+    }
+    if (earliestPeriod) return earliestPeriod;
+  }
+
+  if (options?.isFullDetail && Array.isArray(student.enrollments) && student.enrollments.length > 0) {
+    let earliestEnr = '';
+    for (const enr of student.enrollments) {
+      if (!enr) continue;
+      if (String(enr.endReason ?? '').toUpperCase() === 'CANCELLED') continue;
+      const iso = parseJoinDateToIso(enr.startsOn);
+      if (iso) {
+        earliestEnr = pickEarlierIsoDate(earliestEnr, iso);
+      }
+    }
+    if (earliestEnr) return earliestEnr;
+  }
+
+  for (const raw of [student.joinedOn, student.joinDate, student.enrolledOn, student.enrolledAt]) {
+    const iso = parseJoinDateToIso(raw);
+    if (iso) return iso;
+  }
+
+  return '';
+}
+
+/**
+ * Extracts per-class join / class-transfer metadata from a student's full enrollment history
+ * (`GET /api/students/:id`). Distinguishes true class transfers (`endReason === 'TRANSFER'`)
+ * from initial admission or adding a new class/subject.
+ */
+export function extractStudentClassJoinHistory(student: ServerStudentRecord | null | undefined): {
+  byClassId: Record<string, StudentClassJoinInfo>;
+  allJoins: StudentClassJoinInfo[];
+} {
+  const byClassId: Record<string, StudentClassJoinInfo> = {};
+  const allJoins: StudentClassJoinInfo[] = [];
+  if (!student || !Array.isArray(student.enrollments) || student.enrollments.length === 0) {
+    return { byClassId, allJoins };
+  }
+
+  const validEnrollments = student.enrollments
+    .filter((e) => e && String(e.endReason ?? '').toUpperCase() !== 'CANCELLED')
+    .map((e) => ({
+      classId: toIdKey(e.classId) || '',
+      className: (e.className || '').trim(),
+      subjectId: toIdKey(e.subjectId) || '',
+      startsOn: parseJoinDateToIso(e.startsOn),
+      endedOn: parseJoinDateToIso(e.endedOn),
+      endReason: String(e.endReason ?? '').toUpperCase(),
+    }))
+    .filter((e) => Boolean(e.startsOn));
+
+  const transferOuts = validEnrollments.filter((e) => e.endReason === 'TRANSFER' && Boolean(e.endedOn));
+
+  for (const enr of validEnrollments) {
+    let matchedTransferFrom: (typeof transferOuts)[number] | undefined;
+    for (const prev of transferOuts) {
+      if (prev.classId && enr.classId && prev.classId === enr.classId) continue;
+      if (prev.subjectId && enr.subjectId && prev.subjectId !== enr.subjectId) continue;
+      const gap = diffIsoDays(prev.endedOn, enr.startsOn);
+      if (gap !== null && gap >= 0 && gap <= 14) {
+        if (!matchedTransferFrom || prev.endedOn > matchedTransferFrom.endedOn) {
+          matchedTransferFrom = prev;
+        }
+      }
+    }
+
+    const info: StudentClassJoinInfo = {
+      startsOn: enr.startsOn,
+      isTransfer: Boolean(matchedTransferFrom),
+      fromClassName: matchedTransferFrom?.className || undefined,
+      className: enr.className || undefined,
+    };
+
+    allJoins.push(info);
+    if (enr.classId) {
+      const existing = byClassId[enr.classId];
+      // Keep the most recent start for a given class (or prefer transfer info if same date)
+      if (
+        !existing ||
+        info.startsOn > existing.startsOn ||
+        (info.startsOn === existing.startsOn && info.isTransfer && !existing.isTransfer)
+      ) {
+        byClassId[enr.classId] = info;
+      }
+    }
+  }
+
+  return { byClassId, allJoins };
+}
+
+/**
+ * Picks the most relevant class-join / class-transfer info to display for a student
+ * given the currently selected class filter and accounting month.
+ */
+export function pickRelevantClassJoinInfo(params: {
+  selectedClassId: string;
+  byClassId?: Record<string, StudentClassJoinInfo> | null;
+  allJoins?: StudentClassJoinInfo[] | null;
+  fallbackClassStartIso?: string | null;
+  admissionIso?: string | null;
+  yearMonth: string;
+}): StudentClassJoinInfo | null {
+  const { selectedClassId, byClassId, allJoins, fallbackClassStartIso, admissionIso, yearMonth } =
+    params;
+  const admIso = parseJoinDateToIso(admissionIso);
+
+  if (selectedClassId && selectedClassId !== 'all' && selectedClassId !== '__non_math__') {
+    const exact = byClassId?.[selectedClassId];
+    if (exact) return exact;
+    const fbIso = parseJoinDateToIso(fallbackClassStartIso);
+    if (fbIso) {
+      return { startsOn: fbIso, isTransfer: false };
+    }
+    return null;
+  }
+
+  const list = allJoins ?? [];
+  const inMonthDistinct = list
+    .filter(
+      (j) =>
+        j.startsOn.startsWith(yearMonth) &&
+        (j.isTransfer || !admIso || j.startsOn > admIso),
+    )
+    .sort((a, b) => {
+      if (a.isTransfer !== b.isTransfer) return a.isTransfer ? -1 : 1;
+      return b.startsOn.localeCompare(a.startsOn);
+    });
+  if (inMonthDistinct.length > 0) return inMonthDistinct[0];
+
+  const anyTransfer = list
+    .filter((j) => j.isTransfer)
+    .sort((a, b) => b.startsOn.localeCompare(a.startsOn));
+  if (anyTransfer.length > 0) return anyTransfer[0];
+
+  const fbIso = parseJoinDateToIso(fallbackClassStartIso);
+  if (fbIso && fbIso.startsWith(yearMonth) && admIso && fbIso > admIso) {
+    return { startsOn: fbIso, isTransfer: false };
+  }
+
+  return null;
+}
+
+/**
+ * Formats a concise secondary badge distinguishing "Chuyển lớp dd/mm" or "Vào lớp dd/mm"
+ * from the student's true admission date ("Ngày nhập học").
+ * Returns `null` when the class start matches the student's admission date.
+ */
+export function formatClassJoinBadge(
+  info: StudentClassJoinInfo | null | undefined,
+  admissionDateRaw?: string | null,
+  yearMonth?: string,
+): { text: string; title: string; isTransfer: boolean } | null {
+  const startIso = parseJoinDateToIso(info?.startsOn);
+  if (!startIso || !info) return null;
+
+  const admIso = parseJoinDateToIso(admissionDateRaw);
+  // If the student started this class on their admission day (not a transfer), no extra badge needed
+  if (admIso && startIso <= admIso && !info.isTransfer) {
+    return null;
+  }
+  // If admission date isn't known yet, only show explicit transfers or mid-month class starts
+  if (!admIso && !info.isTransfer && yearMonth && !startIso.startsWith(yearMonth)) {
+    return null;
+  }
+
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso);
+  const shortDate = m ? `${m[3]}/${m[2]}` : startIso;
+  const fullDate = formatJoinDateDisplay(startIso);
+  const admDisplay = admIso ? formatJoinDateDisplay(admIso) : '';
+
+  if (info.isTransfer) {
+    const route =
+      info.fromClassName && info.className
+        ? `từ ${info.fromClassName} sang ${info.className}`
+        : info.fromClassName
+          ? `từ ${info.fromClassName}`
+          : info.className
+            ? `sang ${info.className}`
+            : 'lớp';
+    return {
+      text: `Chuyển lớp ${shortDate}`,
+      title: `Chuyển ${route} ngày ${fullDate}${admDisplay ? ` · Ngày nhập học gốc: ${admDisplay}` : ''}`,
+      isTransfer: true,
+    };
+  }
+
+  return {
+    text: `Vào lớp ${shortDate}`,
+    title: `Bắt đầu học${info.className ? ` lớp ${info.className}` : ' lớp này'} từ ${fullDate}${admDisplay ? ` · Ngày nhập học gốc: ${admDisplay}` : ''}`,
+    isTransfer: false,
+  };
 }
 
 /**
@@ -1292,20 +1523,20 @@ export function aggregateMonthlyAttendanceToDate(params: {
       if (!studentKey) continue;
       const fullName = (st.fullName || '').trim();
       const exitInfo = normalizeClassExitInfo(st.classExit);
-      const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
+      const classJoinIso = parseJoinDateToIso(st.classJoin?.startsOn);
 
       let tally = byStudentId[studentKey];
       if (!tally) {
         tally = createEmptyStudentAttendanceTally(studentKey, fullName);
-        if (joinIso) tally.joinDate = joinIso;
+        if (classJoinIso) tally.classJoinDate = classJoinIso;
         if (exitInfo) tally.classExit = exitInfo;
         byStudentId[studentKey] = tally;
       } else {
         if (!tally.fullName && fullName) {
           tally.fullName = fullName;
         }
-        if (joinIso) {
-          tally.joinDate = pickEarlierIsoDate(tally.joinDate, joinIso);
+        if (classJoinIso) {
+          tally.classJoinDate = pickLaterIsoDate(tally.classJoinDate, classJoinIso);
         }
         if (exitInfo && (!tally.classExit || exitInfo.endedOn > tally.classExit.endedOn)) {
           tally.classExit = exitInfo;

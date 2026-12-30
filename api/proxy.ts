@@ -435,6 +435,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     routePath === 'branches/current/academic-years' ||
     routePath === 'students/facets' ||
     routePath === 'students' ||
+    /^students\/[a-zA-Z0-9_-]{1,64}$/.test(routePath) ||
     routePath === 'subjects' ||
     routePath === 'classes' ||
     routePath === 'class-sessions/calendar' ||

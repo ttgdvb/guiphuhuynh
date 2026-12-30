@@ -81,6 +81,17 @@ export interface StudentClassExitInfo {
   reason?: string | null;
 }
 
+export interface StudentClassJoinInfo {
+  /** ISO YYYY-MM-DD when the student started studying in a specific class */
+  startsOn: string;
+  /** True when the student transferred from another class (endReason === 'TRANSFER') */
+  isTransfer: boolean;
+  /** Previous class name if transferred */
+  fromClassName?: string;
+  /** Target class name */
+  className?: string;
+}
+
 export interface AccountingSyncSummary {
   studentsFromServer: number;
   classesMatched: number;
@@ -107,7 +118,8 @@ export interface StudentAttendanceTally {
   studentKey: string;
   fullName: string;
   bySubject: Record<AccountingSubjectKey, SubjectAttendanceBreakdown>;
-  joinDate?: string | null;
+  /** Class-level start date from monthly-attendance (classJoin.startsOn), NOT admission date */
+  classJoinDate?: string | null;
   classExit?: StudentClassExitInfo | null;
 }
 

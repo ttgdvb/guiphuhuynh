@@ -18,6 +18,7 @@ import {
   computeSubjectAmount,
   createBlankLedgerRow,
   formatClassExitBadge,
+  formatClassJoinBadge,
   formatJoinDateDisplay,
   formatMonthHeading,
   formatNumberDisplay,
@@ -35,17 +36,26 @@ import type {
   AccountingSubjectLabels,
   StudentAttendanceTally,
   StudentClassExitInfo,
+  StudentClassJoinInfo,
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
 
-export type AttendedBillingSortMode = 'name_asc' | 'join_newest' | 'join_oldest' | 'attended_desc';
+export type AttendedBillingSortMode =
+  | 'name_asc'
+  | 'join_newest'
+  | 'join_oldest'
+  | 'class_join_newest'
+  | 'attended_desc';
 
 export interface AttendedBillingRow {
   studentKey: string;
   fullName: string;
   fatherPhone: string;
   motherPhone: string;
+  /** True admission date ("Ngày nhập học" / firstStartedOn), NEVER class transfer date */
   joinDate: string;
+  /** Separate class-level start / transfer date metadata */
+  classJoinInfo?: StudentClassJoinInfo | null;
   note: string;
   inLedger: boolean;
   classExit?: StudentClassExitInfo | null;
@@ -87,8 +97,12 @@ export interface BuildAttendedBillingParams {
   isNonMathFilter?: boolean;
   allMathRosterIds?: Set<string> | null;
   allMathRosterNames?: Set<string> | null;
-  joinDateByStudent?: Record<string, string>;
-  scopedClassJoinDates?: Record<string, string> | null;
+  /** Authoritative student admission dates (`firstStartedOn` / `studyPeriods`) */
+  admissionDateByStudent?: Record<string, string>;
+  /** Students whose `joinDate` was manually edited in this session */
+  manuallyEditedJoinKeys?: Set<string>;
+  /** Separate class-level join / transfer metadata per student */
+  classJoinInfoByStudent?: Record<string, StudentClassJoinInfo | null>;
   exitInfoByStudent?: Record<string, StudentClassExitInfo>;
   sortMode?: AttendedBillingSortMode;
 }
@@ -133,8 +147,9 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
     isNonMathFilter,
     allMathRosterIds,
     allMathRosterNames,
-    joinDateByStudent,
-    scopedClassJoinDates,
+    admissionDateByStudent,
+    manuallyEditedJoinKeys,
+    classJoinInfoByStudent,
     exitInfoByStudent,
     sortMode = 'name_asc',
   } = params;
@@ -163,14 +178,18 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       ledgerRow?.fatherPhone || serverPhones?.fatherPhone || profile?.fatherPhone || '';
     const motherPhone =
       ledgerRow?.motherPhone || serverPhones?.motherPhone || profile?.motherPhone || '';
+    const isManualJoin = Boolean(manuallyEditedJoinKeys?.has(studentKey));
+    const authoritativeAdmission = admissionDateByStudent?.[studentKey];
     const joinDate = formatJoinDateDisplay(
-      ledgerRow?.joinDate ||
-        scopedClassJoinDates?.[studentKey] ||
-        tally?.joinDate ||
-        joinDateByStudent?.[studentKey] ||
+      (isManualJoin
+        ? ledgerRow?.joinDate
+        : authoritativeAdmission || ledgerRow?.joinDate) ||
         profile?.joinDate ||
         '',
     );
+    const classJoinInfo =
+      classJoinInfoByStudent?.[studentKey] ??
+      (tally?.classJoinDate ? { startsOn: tally.classJoinDate, isTransfer: false } : null);
 
     const note =
       studentKey in noteOverrides
@@ -238,6 +257,7 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       fatherPhone,
       motherPhone,
       joinDate,
+      classJoinInfo,
       note,
       inLedger: Boolean(ledgerRow),
       classExit: tally?.classExit ?? ledgerRow?.exitInfo ?? exitInfoByStudent?.[studentKey] ?? null,
@@ -311,6 +331,14 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       if (!isoA && isoB) return 1;
       if (isoA && isoB && isoA !== isoB) {
         return sortMode === 'join_newest' ? isoB.localeCompare(isoA) : isoA.localeCompare(isoB);
+      }
+    } else if (sortMode === 'class_join_newest') {
+      const isoA = parseJoinDateToIso(a.classJoinInfo?.startsOn);
+      const isoB = parseJoinDateToIso(b.classJoinInfo?.startsOn);
+      if (isoA && !isoB) return -1;
+      if (!isoA && isoB) return 1;
+      if (isoA && isoB && isoA !== isoB) {
+        return isoB.localeCompare(isoA);
       }
     } else if (sortMode === 'attended_desc') {
       if (b.totalAttended !== a.totalAttended) return b.totalAttended - a.totalAttended;
@@ -670,7 +698,9 @@ export function AccountingAttendancePanel({
             onChange={(e) => onSortModeChange(e.target.value as AttendedBillingSortMode)}
             aria-label="Sắp xếp danh sách tính tiền theo buổi đã học"
             className={`h-8 rounded-lg border px-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-600 ${
-              sortMode === 'join_newest' || sortMode === 'join_oldest'
+              sortMode === 'join_newest' ||
+              sortMode === 'join_oldest' ||
+              sortMode === 'class_join_newest'
                 ? 'border-teal-600 bg-teal-50/70 text-teal-900'
                 : 'border-slate-300 bg-white text-slate-800'
             }`}
@@ -678,6 +708,7 @@ export function AccountingAttendancePanel({
             <option value="name_asc">Sắp xếp: Tên A-Z</option>
             <option value="join_newest">Sắp xếp: Mới nhập học trước</option>
             <option value="join_oldest">Sắp xếp: Nhập học cũ nhất</option>
+            <option value="class_join_newest">Sắp xếp: Mới vào/chuyển lớp</option>
             <option value="attended_desc">Sắp xếp: Nhiều buổi nhất</option>
           </select>
 
@@ -957,6 +988,11 @@ export function AccountingAttendancePanel({
 
                   const exitBadge = formatClassExitBadge(row.classExit);
                   const isNewThisMonth = isJoinedInYearMonth(row.joinDate, yearMonth);
+                  const classJoinBadge = formatClassJoinBadge(
+                    row.classJoinInfo,
+                    row.joinDate,
+                    yearMonth,
+                  );
                   return (
                     <tr key={row.studentKey} className="hover:bg-slate-50/80">
                       <td className="px-2 py-2 text-center font-mono-tabular text-slate-500 border-r border-slate-100">
@@ -987,7 +1023,19 @@ export function AccountingAttendancePanel({
                         <div>{row.joinDate || <span className="text-slate-300">—</span>}</div>
                         {isNewThisMonth && (
                           <div className="text-[9.5px] font-sans font-semibold text-teal-700 leading-tight mt-0.5">
-                            Mới
+                            Mới nhập học
+                          </div>
+                        )}
+                        {classJoinBadge && (
+                          <div
+                            title={classJoinBadge.title}
+                            className={`mt-0.5 inline-block rounded px-1 py-0.5 font-sans text-[9.5px] font-medium leading-none ${
+                              classJoinBadge.isTransfer
+                                ? 'bg-sky-100/90 text-sky-900'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {classJoinBadge.text}
                           </div>
                         )}
                       </td>

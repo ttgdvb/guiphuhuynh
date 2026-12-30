@@ -324,12 +324,24 @@ export interface ServerExcludedSession {
   reason?: string | null;
 }
 
+export interface ServerStudentStudyPeriod {
+  id?: ServerId;
+  branchId?: ServerId | null;
+  branchName?: string | null;
+  startedOn?: string | null;
+  endedOn?: string | null;
+}
+
 export interface ServerStudentRecord {
   id: ServerId;
   code?: string | null;
   fullName: string;
   gradeLevel?: string | number | null;
   status?: string | null;
+  /** Official Việt Bắc admission date ("Ngày bắt đầu học" in student profile) */
+  firstStartedOn?: string | null;
+  /** Official Việt Bắc branch study periods ("Các đợt học tại cơ sở") */
+  studyPeriods?: ServerStudentStudyPeriod[] | null;
   joinedOn?: string | null;
   joinDate?: string | null;
   enrolledOn?: string | null;
@@ -352,6 +364,7 @@ export interface ServerStudentRecord {
     status?: string;
     startsOn?: string | null;
     endedOn?: string | null;
+    endReason?: string | null;
   }>;
   classes?: Array<{
     id?: ServerId;
@@ -599,6 +612,68 @@ export async function fetchStudentsAllPages(
   }
 
   return collected;
+}
+
+export async function fetchStudentDetail(
+  branchId: string,
+  studentId: ServerId,
+): Promise<ServerStudentRecord | null> {
+  try {
+    return await requestJson<ServerStudentRecord>(
+      `/api/students/${encodeURIComponent(String(studentId))}`,
+      {
+        headers: { 'X-Branch-Id': branchId },
+      },
+    );
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 400 || err.status === 403 || err.status === 404)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function fetchStudentDetailsBatch(
+  branchId: string,
+  studentIds: string[],
+  concurrency = 8,
+): Promise<Map<string, ServerStudentRecord>> {
+  const uniqueIds = Array.from(
+    new Set(
+      studentIds
+        .map((id) => id.trim())
+        .filter((id) => /^[a-zA-Z0-9_-]{1,64}$/.test(id) && !id.startsWith('imp_') && !id.startsWith('hoc_sinh_')),
+    ),
+  );
+  const results = new Map<string, ServerStudentRecord>();
+  if (uniqueIds.length === 0) return results;
+
+  let cursor = 0;
+  let unauthorizedErr: ApiError | null = null;
+  const workerCount = Math.max(1, Math.min(concurrency, uniqueIds.length));
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < uniqueIds.length && !unauthorizedErr) {
+      const idx = cursor++;
+      const id = uniqueIds[idx];
+      if (!id) break;
+      try {
+        const detail = await fetchStudentDetail(branchId, id);
+        if (detail) {
+          results.set(id, detail);
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          unauthorizedErr = err;
+          break;
+        }
+      }
+    }
+  });
+
+  await Promise.all(workers);
+  if (unauthorizedErr) throw unauthorizedErr;
+  return results;
 }
 
 export async function fetchMonthlyCalendar(

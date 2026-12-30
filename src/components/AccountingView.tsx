@@ -29,6 +29,7 @@ import {
   fetchEnrollmentCatchupSchedules,
   fetchMonthlyCalendar,
   fetchNotTaughtSessions,
+  fetchStudentDetailsBatch,
   fetchStudentFacets,
   fetchStudentsAllPages,
   fetchSubjects,
@@ -63,9 +64,12 @@ import {
   createDefaultBranchConfig,
   createDefaultSubjectSlots,
   extractServerUnitPriceThousand,
+  extractStudentAdmissionDateIso,
+  extractStudentClassJoinHistory,
   extractSubjectLabels,
   formatAccountingListHeading,
   formatClassExitBadge,
+  formatClassJoinBadge,
   formatJoinDateDisplay,
   formatMonthHeading,
   formatNumberDisplay,
@@ -84,7 +88,8 @@ import {
   normalizeNameKey,
   parseJoinDateToIso,
   parseMonthlyCalendarAndExclusions,
-  pickEarlierIsoDate,
+  pickLaterIsoDate,
+  pickRelevantClassJoinInfo,
   recalculateRowAmounts,
   resolveClassExitEffectiveEndDate,
   resolveSubjectToSlot,
@@ -110,6 +115,7 @@ import type {
   AccountingSubjectSlots,
   AccountingSyncSummary,
   StudentClassExitInfo,
+  StudentClassJoinInfo,
 } from '../types/accounting';
 import type { AuthUser, Branch } from '../types/report';
 import {
@@ -131,7 +137,7 @@ interface AccountingViewProps {
 }
 
 type PaymentFilter = 'all' | 'unpaid' | 'paid' | 'has_debt' | 'missing_phone' | 'new_this_month';
-type LedgerSortMode = 'default' | 'join_newest' | 'join_oldest' | 'name_asc';
+type LedgerSortMode = 'default' | 'join_newest' | 'join_oldest' | 'class_join_newest' | 'name_asc';
 type AccountingTaskMode = 'schedule_ledger' | 'attended_billing';
 
 function formatShortDateFromIso(raw: string | null | undefined): string {
@@ -139,33 +145,6 @@ function formatShortDateFromIso(raw: string | null | undefined): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
   if (match) return `${match[3]}/${match[2]}/${match[1]}`;
   return raw.trim().slice(0, 32);
-}
-
-function extractStudentRecordJoinDateIso(st: ServerStudentRecord | undefined | null): string {
-  if (!st) return '';
-  let best = '';
-  if (Array.isArray(st.enrollments)) {
-    for (const enr of st.enrollments) {
-      if (enr?.startsOn) {
-        best = pickEarlierIsoDate(best, parseJoinDateToIso(enr.startsOn));
-      }
-    }
-  }
-  if (best) return best;
-  const candidates = [
-    st.joinedOn,
-    st.joinDate,
-    st.enrolledOn,
-    st.enrolledAt,
-    st.startsOn,
-    st.startDate,
-    st.createdAt,
-  ];
-  for (const raw of candidates) {
-    const iso = parseJoinDateToIso(raw);
-    if (iso) return iso;
-  }
-  return '';
 }
 
 export function AccountingView({
@@ -227,9 +206,22 @@ export function AccountingView({
   const [exitInfoByStudent, setExitInfoByStudent] = useState<Record<string, StudentClassExitInfo>>(
     {},
   );
-  const [joinDateByStudent, setJoinDateByStudent] = useState<Record<string, string>>({});
-  const [joinDateByClass, setJoinDateByClass] = useState<Record<string, Record<string, string>>>(
-    {},
+  /** Authoritative student admission dates ("Ngày nhập học" / firstStartedOn), NEVER class transfer dates */
+  const [admissionDateByStudent, setAdmissionDateByStudent] = useState<Record<string, string>>({});
+  /** Full per-class join / transfer history extracted from GET /api/students/:id */
+  const [classJoinHistoryByStudent, setClassJoinHistoryByStudent] = useState<
+    Record<
+      string,
+      { byClassId: Record<string, StudentClassJoinInfo>; allJoins: StudentClassJoinInfo[] }
+    >
+  >({});
+  /** Class-level start date fallback from enrollments/monthly-attendance (strictly for "Vào lớp", NEVER for "Ngày nhập học") */
+  const [classStartFallbackByClass, setClassStartFallbackByClass] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  /** Tracks students whose Ngày nhập học cell was manually edited in this session */
+  const [manuallyEditedJoinKeys, setManuallyEditedJoinKeys] = useState<Set<string>>(
+    () => new Set(),
   );
   const [loadingMathRosters, setLoadingMathRosters] = useState(false);
 
@@ -264,6 +256,17 @@ export function AccountingView({
   const rosterSeqRef = useRef(0);
   const autoFetchedAttendanceKeyRef = useRef<string>('');
   const phoneLoadedBranchRef = useRef<string>('');
+  const fetchedDetailIdsByBranchRef = useRef<Map<string, Set<string>>>(new Map());
+  const admissionCacheByBranchRef = useRef<Map<string, Record<string, string>>>(new Map());
+  const classHistoryCacheByBranchRef = useRef<
+    Map<
+      string,
+      Record<
+        string,
+        { byClassId: Record<string, StudentClassJoinInfo>; allJoins: StudentClassJoinInfo[] }
+      >
+    >
+  >(new Map());
 
   const selectedBranch = useMemo(
     () => branches.find((b) => b.id === selectedBranchId) ?? null,
@@ -502,16 +505,102 @@ export function AccountingView({
     setAttendanceNoteOverrides({});
     setAttendanceCutoffDate(getTodayVietnamDate());
     setExitInfoByStudent({});
-    setJoinDateByStudent({});
-    setJoinDateByClass({});
+    setClassStartFallbackByClass({});
+    setManuallyEditedJoinKeys(new Set());
     autoFetchedAttendanceKeyRef.current = '';
   }, [selectedBranchId, yearMonth, gradeLevel]);
 
-  // Reset server phone cache when branch changes
+  // Reset branch-wide server caches when branch changes
   useEffect(() => {
     setServerPhoneMap(new Map());
     phoneLoadedBranchRef.current = '';
+    setAdmissionDateByStudent(admissionCacheByBranchRef.current.get(selectedBranchId) ?? {});
+    setClassJoinHistoryByStudent(classHistoryCacheByBranchRef.current.get(selectedBranchId) ?? {});
   }, [selectedBranchId]);
+
+  // Fetches authoritative student admission dates (`firstStartedOn` / `studyPeriods`)
+  // and full class-transfer history (`enrollments` with `endReason === 'TRANSFER'`)
+  // from GET /api/students/:id, cached per branch.
+  const loadStudentAdmissionDetails = useCallback(
+    async (
+      branchId: string,
+      candidateIds: string[],
+    ): Promise<{
+      admissionByStudent: Record<string, string>;
+      historyByStudent: Record<
+        string,
+        { byClassId: Record<string, StudentClassJoinInfo>; allJoins: StudentClassJoinInfo[] }
+      >;
+    }> => {
+      if (!branchId || candidateIds.length === 0) {
+        return {
+          admissionByStudent: admissionCacheByBranchRef.current.get(branchId) ?? {},
+          historyByStudent: classHistoryCacheByBranchRef.current.get(branchId) ?? {},
+        };
+      }
+
+      let fetchedSet = fetchedDetailIdsByBranchRef.current.get(branchId);
+      if (!fetchedSet) {
+        fetchedSet = new Set<string>();
+        fetchedDetailIdsByBranchRef.current.set(branchId, fetchedSet);
+      }
+
+      const missingIds = Array.from(
+        new Set(
+          candidateIds
+            .map((id) => id.trim())
+            .filter(
+              (id) =>
+                /^[a-zA-Z0-9_-]{1,64}$/.test(id) &&
+                !id.startsWith('imp_') &&
+                !id.startsWith('hoc_sinh_') &&
+                !fetchedSet!.has(id),
+            ),
+        ),
+      );
+
+      if (missingIds.length === 0) {
+        return {
+          admissionByStudent: admissionCacheByBranchRef.current.get(branchId) ?? {},
+          historyByStudent: classHistoryCacheByBranchRef.current.get(branchId) ?? {},
+        };
+      }
+
+      for (const id of missingIds) fetchedSet.add(id);
+
+      try {
+        const detailMap = await fetchStudentDetailsBatch(branchId, missingIds, 8);
+        const branchAdmissions = { ...(admissionCacheByBranchRef.current.get(branchId) ?? {}) };
+        const branchHistory = { ...(classHistoryCacheByBranchRef.current.get(branchId) ?? {}) };
+
+        for (const [stId, detail] of detailMap.entries()) {
+          const admIso = extractStudentAdmissionDateIso(detail, { isFullDetail: true });
+          if (admIso) {
+            branchAdmissions[stId] = admIso;
+          }
+          const hist = extractStudentClassJoinHistory(detail);
+          if (hist.allJoins.length > 0) {
+            branchHistory[stId] = hist;
+          }
+        }
+
+        admissionCacheByBranchRef.current.set(branchId, branchAdmissions);
+        classHistoryCacheByBranchRef.current.set(branchId, branchHistory);
+        setAdmissionDateByStudent(branchAdmissions);
+        setClassJoinHistoryByStudent(branchHistory);
+
+        return {
+          admissionByStudent: branchAdmissions,
+          historyByStudent: branchHistory,
+        };
+      } catch (err) {
+        // Release fetched markers if aborted/errored so subsequent attempts can retry
+        for (const id of missingIds) fetchedSet.delete(id);
+        throw err;
+      }
+    },
+    [],
+  );
 
   const attendanceSnapshot = useMemo(() => {
     if (
@@ -554,8 +643,8 @@ export function AccountingView({
       try {
         const nextRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
         const nextExitInfo: Record<string, StudentClassExitInfo> = {};
-        const nextJoinByStudent: Record<string, string> = {};
-        const nextJoinByClass: Record<string, Record<string, string>> = {};
+        const nextClassStartsByClass: Record<string, Record<string, string>> = {};
+        const rosterStudentIdSet = new Set<string>();
 
         await Promise.all(
           classIds.map(async (clsKey) => {
@@ -578,7 +667,7 @@ export function AccountingView({
 
               const idSet = new Set<string>();
               const nameSet = new Set<string>();
-              const classJoinDates: Record<string, string> = {};
+              const classStartDates: Record<string, string> = {};
 
               if (enrollRes.status === 'fulfilled') {
                 for (const enr of enrollRes.value) {
@@ -590,13 +679,10 @@ export function AccountingView({
                   const stId = toIdKey(enr.studentId ?? enr.student?.id);
                   if (stId) {
                     idSet.add(stId);
+                    rosterStudentIdSet.add(stId);
                     const startIso = parseJoinDateToIso(enr.startsOn);
                     if (startIso) {
-                      classJoinDates[stId] = pickEarlierIsoDate(classJoinDates[stId], startIso);
-                      nextJoinByStudent[stId] = pickEarlierIsoDate(
-                        nextJoinByStudent[stId],
-                        startIso,
-                      );
+                      classStartDates[stId] = pickLaterIsoDate(classStartDates[stId], startIso);
                     }
                   }
                   const fullName = (
@@ -616,13 +702,10 @@ export function AccountingView({
                   const stId = toIdKey(st.studentId);
                   if (stId) {
                     idSet.add(stId);
+                    rosterStudentIdSet.add(stId);
                     const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
                     if (joinIso) {
-                      classJoinDates[stId] = pickEarlierIsoDate(classJoinDates[stId], joinIso);
-                      nextJoinByStudent[stId] = pickEarlierIsoDate(
-                        nextJoinByStudent[stId],
-                        joinIso,
-                      );
+                      classStartDates[stId] = pickLaterIsoDate(classStartDates[stId], joinIso);
                     }
                   }
                   const fullName = (st.fullName || '').trim();
@@ -641,8 +724,8 @@ export function AccountingView({
                 studentIds: Array.from(idSet),
                 normNames: Array.from(nameSet),
               };
-              if (Object.keys(classJoinDates).length > 0) {
-                nextJoinByClass[clsKey] = classJoinDates;
+              if (Object.keys(classStartDates).length > 0) {
+                nextClassStartsByClass[clsKey] = classStartDates;
               }
             } catch (err) {
               if (err instanceof ApiError && err.status === 401) throw err;
@@ -654,17 +737,13 @@ export function AccountingView({
         if (Object.keys(nextExitInfo).length > 0) {
           setExitInfoByStudent((prev) => ({ ...prev, ...nextExitInfo }));
         }
-        if (Object.keys(nextJoinByStudent).length > 0) {
-          setJoinDateByStudent((prev) => {
-            const merged = { ...prev };
-            for (const [stId, iso] of Object.entries(nextJoinByStudent)) {
-              merged[stId] = pickEarlierIsoDate(merged[stId], iso);
-            }
-            return merged;
-          });
+        if (Object.keys(nextClassStartsByClass).length > 0) {
+          setClassStartFallbackByClass((prev) => ({ ...prev, ...nextClassStartsByClass }));
         }
-        if (Object.keys(nextJoinByClass).length > 0) {
-          setJoinDateByClass((prev) => ({ ...prev, ...nextJoinByClass }));
+        if (rosterStudentIdSet.size > 0) {
+          void loadStudentAdmissionDetails(selectedBranchId, Array.from(rosterStudentIdSet)).catch(
+            () => {},
+          );
         }
       } catch {
         // Handled globally for 401 or ignored silently for non-fatal roster load issues
@@ -674,7 +753,22 @@ export function AccountingView({
         }
       }
     })();
-  }, [selectedBranchId, yearMonth, gradeClassesKey]);
+  }, [selectedBranchId, yearMonth, gradeClassesKey, loadStudentAdmissionDetails]);
+
+  // Also hydrate authoritative admission dates (`firstStartedOn`) in background for rows loaded from Firebase
+  const rowServerIdsKey = useMemo(
+    () =>
+      rows
+        .map((r) => r.studentKey)
+        .filter((k) => /^[a-zA-Z0-9_-]{1,64}$/.test(k) && !k.startsWith('imp_') && !k.startsWith('hoc_sinh_'))
+        .join(','),
+    [rows],
+  );
+
+  useEffect(() => {
+    if (!selectedBranchId || !rowServerIdsKey) return;
+    void loadStudentAdmissionDetails(selectedBranchId, rowServerIdsKey.split(',')).catch(() => {});
+  }, [selectedBranchId, rowServerIdsKey, loadStudentAdmissionDetails]);
 
   const availableSubjectOptions = useMemo(() => {
     const map = new Map<string, { id: string; name: string }>();
@@ -891,26 +985,68 @@ export function AccountingView({
     return standaloneIds.size;
   }, [rows, hasAnchorRootMode, rosterLookup, supplementaryClassesForGrade, matchesRoster]);
 
-  const scopedClassJoinDates = useMemo(() => {
+  const scopedFallbackClassStarts = useMemo(() => {
     if (selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__') {
-      return joinDateByClass[selectedMathClassId] ?? null;
+      return classStartFallbackByClass[selectedMathClassId] ?? null;
     }
     return null;
-  }, [selectedMathClassId, joinDateByClass]);
+  }, [selectedMathClassId, classStartFallbackByClass]);
 
+  const latestFallbackClassStartByStudent = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const perClass of Object.values(classStartFallbackByClass)) {
+      for (const [stId, iso] of Object.entries(perClass)) {
+        map[stId] = pickLaterIsoDate(map[stId], iso);
+      }
+    }
+    return map;
+  }, [classStartFallbackByClass]);
+
+  // Resolves a student's TRUE admission date ("Ngày nhập học" / firstStartedOn).
+  // Authoritative server `firstStartedOn` takes priority over stale saved values unless manually edited.
   const resolveRowJoinDate = useCallback(
     (row: AccountingLedgerRow): string => {
+      if (manuallyEditedJoinKeys.has(row.studentKey)) {
+        return formatJoinDateDisplay(row.joinDate);
+      }
+      const authoritativeAdmission = admissionDateByStudent[row.studentKey];
+      if (authoritativeAdmission) {
+        return formatJoinDateDisplay(authoritativeAdmission);
+      }
       const explicit = row.joinDate?.trim();
       if (explicit) return formatJoinDateDisplay(explicit);
-      const fromScoped = scopedClassJoinDates?.[row.studentKey];
-      if (fromScoped) return formatJoinDateDisplay(fromScoped);
-      const fromStudent = joinDateByStudent[row.studentKey];
-      if (fromStudent) return formatJoinDateDisplay(fromStudent);
       const fromProfile = profilesMap.get(row.studentKey)?.joinDate;
       if (fromProfile) return formatJoinDateDisplay(fromProfile);
       return '';
     },
-    [scopedClassJoinDates, joinDateByStudent, profilesMap],
+    [manuallyEditedJoinKeys, admissionDateByStudent, profilesMap],
+  );
+
+  // Resolves separate class-level start / transfer info ("Chuyển lớp" / "Vào lớp")
+  const resolveStudentClassJoinInfo = useCallback(
+    (studentKey: string, admissionDisplay?: string): StudentClassJoinInfo | null => {
+      const history = classJoinHistoryByStudent[studentKey];
+      const fallbackStart =
+        scopedFallbackClassStarts?.[studentKey] ??
+        latestFallbackClassStartByStudent[studentKey] ??
+        null;
+      return pickRelevantClassJoinInfo({
+        selectedClassId: selectedMathClassId,
+        byClassId: history?.byClassId ?? null,
+        allJoins: history?.allJoins ?? null,
+        fallbackClassStartIso: fallbackStart,
+        admissionIso: admissionDisplay ?? admissionDateByStudent[studentKey] ?? null,
+        yearMonth,
+      });
+    },
+    [
+      classJoinHistoryByStudent,
+      scopedFallbackClassStarts,
+      latestFallbackClassStartByStudent,
+      selectedMathClassId,
+      admissionDateByStudent,
+      yearMonth,
+    ],
   );
 
   // Scope rows to the selected class:
@@ -945,11 +1081,18 @@ export function AccountingView({
     if (ledgerSortMode === 'join_oldest') {
       return sortLedgerRowsByJoinDate(withResolvedJoin, 'oldest', (r) => r.joinDate ?? '');
     }
+    if (ledgerSortMode === 'class_join_newest') {
+      return sortLedgerRowsByJoinDate(
+        withResolvedJoin,
+        'newest',
+        (r) => resolveStudentClassJoinInfo(r.studentKey, r.joinDate)?.startsOn ?? '',
+      );
+    }
     if (ledgerSortMode === 'name_asc') {
       return sortLedgerRowsByName(withResolvedJoin);
     }
     return withResolvedJoin;
-  }, [classScopedRows, ledgerSortMode, resolveRowJoinDate]);
+  }, [classScopedRows, ledgerSortMode, resolveRowJoinDate, resolveStudentClassJoinInfo]);
 
   const newThisMonthCount = useMemo(
     () =>
@@ -957,6 +1100,18 @@ export function AccountingView({
         .length,
     [classScopedRows, resolveRowJoinDate, yearMonth],
   );
+
+  const classJoinInfoMapForScope = useMemo(() => {
+    const result: Record<string, StudentClassJoinInfo | null> = {};
+    const keys = new Set<string>([
+      ...Object.keys(classJoinHistoryByStudent),
+      ...Object.keys(latestFallbackClassStartByStudent),
+    ]);
+    for (const stKey of keys) {
+      result[stKey] = resolveStudentClassJoinInfo(stKey);
+    }
+    return result;
+  }, [classJoinHistoryByStudent, latestFallbackClassStartByStudent, resolveStudentClassJoinInfo]);
 
   const attendedBillingRows = useMemo(() => {
     if (!attendanceSnapshot) return [];
@@ -981,8 +1136,9 @@ export function AccountingView({
       allMathRosterIds: rosterLookup.allRoot.studentIds,
       allMathRosterNames: rosterLookup.allRoot.normNames,
       exitInfoByStudent,
-      joinDateByStudent,
-      scopedClassJoinDates,
+      admissionDateByStudent,
+      manuallyEditedJoinKeys,
+      classJoinInfoByStudent: classJoinInfoMapForScope,
       sortMode: attendedSortMode,
     });
   }, [
@@ -999,8 +1155,9 @@ export function AccountingView({
     attendanceIncludeSupplementary,
     attendanceIncludeOldDebt,
     exitInfoByStudent,
-    joinDateByStudent,
-    scopedClassJoinDates,
+    admissionDateByStudent,
+    manuallyEditedJoinKeys,
+    classJoinInfoMapForScope,
     attendedSortMode,
   ]);
 
@@ -1320,8 +1477,7 @@ export function AccountingView({
       const enrolledAnyGradeStudentIds = new Set<string>();
       const syncedClassRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
       const syncedExitInfo: Record<string, StudentClassExitInfo> = {};
-      const syncedJoinByStudent: Record<string, string> = {};
-      const syncedJoinByClass: Record<string, Record<string, string>> = {};
+      const syncedClassStartByClass: Record<string, Record<string, string>> = {};
 
       const isEnrollmentActiveInMonth = (enr: ServerClassEnrollment): boolean => {
         const start = enr.startsOn ? String(enr.startsOn).slice(0, 10) : '';
@@ -1393,7 +1549,7 @@ export function AccountingView({
 
           const classRosterIds = new Set<string>();
           const classRosterNames = new Set<string>();
-          const classJoinDates: Record<string, string> = {};
+          const classStartDates: Record<string, string> = {};
           const handledInCurrentEnrollments = new Set<string>();
 
           for (const enr of activeEnrollments) {
@@ -1406,12 +1562,8 @@ export function AccountingView({
 
             const startIso = parseJoinDateToIso(enr.startsOn);
             if (startIso) {
-              classJoinDates[studentKey] = pickEarlierIsoDate(
-                classJoinDates[studentKey],
-                startIso,
-              );
-              syncedJoinByStudent[studentKey] = pickEarlierIsoDate(
-                syncedJoinByStudent[studentKey],
+              classStartDates[studentKey] = pickLaterIsoDate(
+                classStartDates[studentKey],
                 startIso,
               );
             }
@@ -1466,12 +1618,8 @@ export function AccountingView({
 
               const attJoinIso = parseJoinDateToIso(st.classJoin?.startsOn);
               if (attJoinIso) {
-                classJoinDates[studentKey] = pickEarlierIsoDate(
-                  classJoinDates[studentKey],
-                  attJoinIso,
-                );
-                syncedJoinByStudent[studentKey] = pickEarlierIsoDate(
-                  syncedJoinByStudent[studentKey],
+                classStartDates[studentKey] = pickLaterIsoDate(
+                  classStartDates[studentKey],
                   attJoinIso,
                 );
               }
@@ -1525,23 +1673,16 @@ export function AccountingView({
             studentIds: Array.from(classRosterIds),
             normNames: Array.from(classRosterNames),
           };
-          if (Object.keys(classJoinDates).length > 0) {
-            syncedJoinByClass[clsKey] = classJoinDates;
+          if (Object.keys(classStartDates).length > 0) {
+            syncedClassStartByClass[clsKey] = classStartDates;
           }
         }),
       );
 
       setMathClassRosters(syncedClassRosters);
       setExitInfoByStudent(syncedExitInfo);
-      setJoinDateByStudent((prev) => {
-        const merged = { ...prev };
-        for (const [stId, iso] of Object.entries(syncedJoinByStudent)) {
-          merged[stId] = pickEarlierIsoDate(merged[stId], iso);
-        }
-        return merged;
-      });
-      if (Object.keys(syncedJoinByClass).length > 0) {
-        setJoinDateByClass((prev) => ({ ...prev, ...syncedJoinByClass }));
+      if (Object.keys(syncedClassStartByClass).length > 0) {
+        setClassStartFallbackByClass((prev) => ({ ...prev, ...syncedClassStartByClass }));
       }
 
       // Index non-VOID tuition notices (planned sessions per student per dynamic subject slot + previousBalance)
@@ -1766,6 +1907,13 @@ export function AccountingView({
         ...enrolledStudentSubjects.keys(),
       ]);
 
+      // Fetch authoritative student admission dates (`firstStartedOn` / `studyPeriods`)
+      // and full transfer history (`GET /api/students/:id`) for all target students in this grade.
+      const { admissionByStudent: syncedAdmissionByStudent } = await loadStudentAdmissionDetails(
+        selectedBranchId,
+        Array.from(allTargetStudentIds),
+      );
+
       for (const studentKey of allTargetStudentIds) {
         const st = serverStudentsById.get(studentKey);
         const fullName = (st?.fullName || enrolledNameFallback.get(studentKey) || '').trim();
@@ -1795,11 +1943,12 @@ export function AccountingView({
           base.motherPhone ||
           savedProfile?.motherPhone ||
           '';
-        const fallbackStudentJoinIso = extractStudentRecordJoinDateIso(st);
+        const authoritativeAdmissionIso =
+          syncedAdmissionByStudent[studentKey] ||
+          extractStudentAdmissionDateIso(st, { isFullDetail: false });
         const resolvedJoinRaw =
+          authoritativeAdmissionIso ||
           base.joinDate?.trim() ||
-          syncedJoinByStudent[studentKey] ||
-          fallbackStudentJoinIso ||
           savedProfile?.joinDate ||
           '';
         base.joinDate = formatJoinDateDisplay(resolvedJoinRaw);
@@ -2262,7 +2411,7 @@ export function AccountingView({
         }
         if (shouldLoadPhones && studentsRes.status === 'fulfilled' && studentsRes.value) {
           const nextPhones = new Map<string, { fatherPhone: string; motherPhone: string }>();
-          const studentRecordJoins: Record<string, string> = {};
+          const studentRecordAdmissions: Record<string, string> = {};
           for (const st of studentsRes.value) {
             const stKey = toIdKey(st.id);
             if (!stKey) continue;
@@ -2271,20 +2420,14 @@ export function AccountingView({
             if (fPhone || mPhone) {
               nextPhones.set(stKey, { fatherPhone: fPhone, motherPhone: mPhone });
             }
-            const joinIso = extractStudentRecordJoinDateIso(st);
-            if (joinIso) {
-              studentRecordJoins[stKey] = pickEarlierIsoDate(studentRecordJoins[stKey], joinIso);
+            const admIso = extractStudentAdmissionDateIso(st, { isFullDetail: false });
+            if (admIso) {
+              studentRecordAdmissions[stKey] = admIso;
             }
           }
           setServerPhoneMap(nextPhones);
-          if (Object.keys(studentRecordJoins).length > 0) {
-            setJoinDateByStudent((prev) => {
-              const merged = { ...prev };
-              for (const [stId, iso] of Object.entries(studentRecordJoins)) {
-                merged[stId] = pickEarlierIsoDate(merged[stId], iso);
-              }
-              return merged;
-            });
+          if (Object.keys(studentRecordAdmissions).length > 0) {
+            setAdmissionDateByStudent((prev) => ({ ...studentRecordAdmissions, ...prev }));
           }
           phoneLoadedBranchRef.current = selectedBranchId;
         }
@@ -2360,18 +2503,18 @@ export function AccountingView({
         }),
       );
 
-      // Keep class rosters, join dates & exit metadata in sync with fetched monthly attendance
+      // Keep class rosters, class-start fallbacks & exit metadata in sync with fetched monthly attendance
       const { from: monthFrom, to: monthTo } = getMonthDateBounds(yearMonth);
       const attendedExitUpdates: Record<string, StudentClassExitInfo> = {};
-      const attendedJoinUpdates: Record<string, string> = {};
-      const attendedClassJoinUpdates: Record<string, Record<string, string>> = {};
+      const attendedClassStartUpdates: Record<string, Record<string, string>> = {};
+      const attendedStudentIds = new Set<string>();
       setMathClassRosters((prev) => {
         const next = { ...prev };
         for (const item of classResults) {
           const cur = next[item.classId];
           const idSet = new Set<string>(cur?.studentIds ?? []);
           const nameSet = new Set<string>(cur?.normNames ?? []);
-          const classJoins: Record<string, string> = {};
+          const classStarts: Record<string, string> = {};
           for (const st of item.data.students || []) {
             if (!st || !isMonthlyAttendanceStudentInMonth(st, item.data.sessions, monthFrom, monthTo)) {
               continue;
@@ -2379,10 +2522,10 @@ export function AccountingView({
             const stId = toIdKey(st.studentId);
             if (stId) {
               idSet.add(stId);
+              attendedStudentIds.add(stId);
               const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
               if (joinIso) {
-                classJoins[stId] = pickEarlierIsoDate(classJoins[stId], joinIso);
-                attendedJoinUpdates[stId] = pickEarlierIsoDate(attendedJoinUpdates[stId], joinIso);
+                classStarts[stId] = pickLaterIsoDate(classStarts[stId], joinIso);
               }
             }
             const nm = (st.fullName || '').trim();
@@ -2399,8 +2542,8 @@ export function AccountingView({
             studentIds: Array.from(idSet),
             normNames: Array.from(nameSet),
           };
-          if (Object.keys(classJoins).length > 0) {
-            attendedClassJoinUpdates[item.classId] = classJoins;
+          if (Object.keys(classStarts).length > 0) {
+            attendedClassStartUpdates[item.classId] = classStarts;
           }
         }
         return next;
@@ -2408,17 +2551,8 @@ export function AccountingView({
       if (Object.keys(attendedExitUpdates).length > 0) {
         setExitInfoByStudent((prev) => ({ ...prev, ...attendedExitUpdates }));
       }
-      if (Object.keys(attendedJoinUpdates).length > 0) {
-        setJoinDateByStudent((prev) => {
-          const merged = { ...prev };
-          for (const [stId, iso] of Object.entries(attendedJoinUpdates)) {
-            merged[stId] = pickEarlierIsoDate(merged[stId], iso);
-          }
-          return merged;
-        });
-      }
-      if (Object.keys(attendedClassJoinUpdates).length > 0) {
-        setJoinDateByClass((prev) => ({ ...prev, ...attendedClassJoinUpdates }));
+      if (Object.keys(attendedClassStartUpdates).length > 0) {
+        setClassStartFallbackByClass((prev) => ({ ...prev, ...attendedClassStartUpdates }));
       }
 
       const cutoff = attendanceCutoffDate || getTodayVietnamDate();
@@ -2435,6 +2569,14 @@ export function AccountingView({
         gradeLevel,
         classResults,
       });
+
+      // Hydrate true admission dates (`firstStartedOn`) & transfer history for all students in attendance
+      const allAttIds = Array.from(
+        new Set([...attendedStudentIds, ...Object.keys(snapshotPreview.byStudentId)]),
+      );
+      if (allAttIds.length > 0) {
+        void loadStudentAdmissionDetails(selectedBranchId, allAttIds).catch(() => {});
+      }
 
       const totalStudentsFound = Object.keys(snapshotPreview.byStudentId).length;
       setStatusMessage(
@@ -2463,6 +2605,7 @@ export function AccountingView({
     layoutDirty,
     yearMonth,
     attendanceCutoffDate,
+    loadStudentAdmissionDetails,
   ]);
 
   // Automatically load attendance & calculate tuition when switching to the Attended Billing task
@@ -3457,7 +3600,9 @@ export function AccountingView({
                 onChange={(e) => setLedgerSortMode(e.target.value as LedgerSortMode)}
                 aria-label="Sắp xếp danh sách học sinh"
                 className={`h-8 rounded-lg border px-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-600 ${
-                  ledgerSortMode === 'join_newest' || ledgerSortMode === 'join_oldest'
+                  ledgerSortMode === 'join_newest' ||
+                  ledgerSortMode === 'join_oldest' ||
+                  ledgerSortMode === 'class_join_newest'
                     ? 'border-teal-600 bg-teal-50/70 text-teal-900 font-semibold'
                     : 'border-slate-300 bg-white text-slate-800'
                 }`}
@@ -3465,6 +3610,7 @@ export function AccountingView({
                 <option value="default">Sắp xếp: Thứ tự sổ</option>
                 <option value="join_newest">Sắp xếp: Mới nhập học trước</option>
                 <option value="join_oldest">Sắp xếp: Nhập học cũ nhất</option>
+                <option value="class_join_newest">Sắp xếp: Mới vào/chuyển lớp</option>
                 <option value="name_asc">Sắp xếp: Tên A-Z</option>
               </select>
 
@@ -3937,10 +4083,19 @@ export function AccountingView({
                             </div>
                           </td>
 
-                          {/* Ngày nhập học */}
+                          {/* Ngày nhập học (firstStartedOn) + phân biệt rõ Chuyển lớp / Vào lớp */}
                           {(() => {
                             const joinDisplay = row.joinDate ?? '';
                             const isNewJoin = isJoinedInYearMonth(joinDisplay, yearMonth);
+                            const classJoinInfo = resolveStudentClassJoinInfo(
+                              row.studentKey,
+                              joinDisplay,
+                            );
+                            const classJoinBadge = formatClassJoinBadge(
+                              classJoinInfo,
+                              joinDisplay,
+                              yearMonth,
+                            );
                             return (
                               <td
                                 rowSpan={2}
@@ -3951,12 +4106,19 @@ export function AccountingView({
                                 <input
                                   type="text"
                                   value={joinDisplay}
-                                  onChange={(e) =>
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    setManuallyEditedJoinKeys((prev) => {
+                                      if (prev.has(row.studentKey)) return prev;
+                                      const next = new Set(prev);
+                                      next.add(row.studentKey);
+                                      return next;
+                                    });
                                     updateRow(row.studentKey, (r) => ({
                                       ...r,
-                                      joinDate: e.target.value,
-                                    }))
-                                  }
+                                      joinDate: nextVal,
+                                    }));
+                                  }}
                                   placeholder="dd/mm/yyyy"
                                   aria-label={`Ngày nhập học của ${row.fullName}`}
                                   className={`w-full h-7 px-1 rounded bg-transparent text-center font-mono-tabular text-[12px] placeholder:text-slate-300 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 ${
@@ -3965,7 +4127,21 @@ export function AccountingView({
                                 />
                                 {isNewJoin && (
                                   <div className="text-center font-sans text-[10px] font-semibold text-teal-700 leading-none pb-0.5">
-                                    Mới
+                                    Mới nhập học
+                                  </div>
+                                )}
+                                {classJoinBadge && (
+                                  <div className="text-center pb-0.5">
+                                    <span
+                                      title={classJoinBadge.title}
+                                      className={`inline-block rounded px-1 py-0.5 font-sans text-[9.5px] font-medium leading-none ${
+                                        classJoinBadge.isTransfer
+                                          ? 'bg-sky-100/90 text-sky-900'
+                                          : 'bg-slate-100 text-slate-600'
+                                      }`}
+                                    >
+                                      {classJoinBadge.text}
+                                    </span>
                                   </div>
                                 )}
                               </td>

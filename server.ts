@@ -623,6 +623,22 @@ async function createServer(): Promise<void> {
     );
   });
 
+  app.get('/api/students/:studentId', async (req, res) => {
+    const studentId = (req.params.studentId || '').trim();
+    if (!ID_PATTERN.test(studentId)) {
+      res.status(400).json({
+        error: { code: 'INVALID_PARAMS', message: 'Mã học sinh không hợp lệ.' },
+      });
+      return;
+    }
+    await proxyBranchGet(
+      req,
+      res,
+      () => `${API_BASE_URL}/students/${encodeURIComponent(studentId)}`,
+      'Không thể tải chi tiết hồ sơ học sinh.',
+    );
+  });
+
   app.get('/api/subjects', async (req, res) => {
     await proxyBranchGet(
       req,
