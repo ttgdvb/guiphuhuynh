@@ -43,6 +43,7 @@ import type {
 } from '../types/accounting';
 
 export type AttendedBillingSortMode =
+  | 'class'
   | 'name_asc'
   | 'join_newest'
   | 'join_oldest'
@@ -402,6 +403,8 @@ interface AccountingAttendancePanelProps {
   snapshot: AccountingAttendanceSnapshot | null;
   billingRows: AttendedBillingRow[];
   parallelClassesOf: (studentKey: string, fullName: string) => ParallelClass[];
+  /** Class a student is listed under */
+  classNameOf: (studentKey: string, fullName: string) => string;
   cutoffDate: string;
   onCutoffDateChange: (nextDate: string) => void;
   includeMakeup: boolean;
@@ -432,6 +435,7 @@ export function AccountingAttendancePanel({
   snapshot,
   billingRows,
   parallelClassesOf,
+  classNameOf,
   cutoffDate,
   onCutoffDateChange,
   includeMakeup,
@@ -560,6 +564,7 @@ export function AccountingAttendancePanel({
           totalSupplementary: r.totalSupplementary,
           note: r.note,
           detailNote: details.join(' | '),
+          className: classNameOf(r.studentKey, r.fullName),
           parallelClasses: formatParallelClasses(parallelClassesOf(r.studentKey, r.fullName)),
         };
       });
@@ -697,6 +702,7 @@ export function AccountingAttendancePanel({
                 : 'border-slate-300 bg-white text-slate-800'
             }`}
           >
+            <option value="class">Sắp xếp: Theo lớp (Toán/KNS trước)</option>
             <option value="name_asc">Sắp xếp: Tên A-Z</option>
             <option value="join_newest">Sắp xếp: Mới nhập học trước</option>
             <option value="join_oldest">Sắp xếp: Nhập học cũ nhất</option>
@@ -874,6 +880,12 @@ export function AccountingAttendancePanel({
                 </th>
                 <th
                   rowSpan={2}
+                  className="px-2 py-2 text-center font-semibold min-w-[72px] border-r border-slate-200"
+                >
+                  Lớp
+                </th>
+                <th
+                  rowSpan={2}
                   className="px-2 py-2 text-center font-semibold min-w-[92px] border-r border-slate-200 whitespace-nowrap"
                 >
                   Ngày nhập học
@@ -958,7 +970,7 @@ export function AccountingAttendancePanel({
               {filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={includeOldDebt ? 18 : 16}
+                    colSpan={includeOldDebt ? 19 : 17}
                     className="px-4 py-10 text-center text-slate-500"
                   >
                     Chưa có học sinh nào khớp bộ lọc trong khoảng thời gian này.
@@ -1001,6 +1013,9 @@ export function AccountingAttendancePanel({
                             {phones}
                           </div>
                         )}
+                      </td>
+                      <td className="px-2 py-2 text-center font-semibold text-slate-800 border-r border-slate-200">
+                        {classNameOf(row.studentKey, row.fullName)}
                       </td>
                       <td
                         className={`px-2 py-2 text-center font-mono-tabular text-[11.5px] border-r border-slate-200 whitespace-nowrap ${
@@ -1146,7 +1161,7 @@ export function AccountingAttendancePanel({
             {filteredRows.length > 0 && (
               <tfoot className="sticky bottom-0 bg-slate-100 border-t-2 border-slate-300 font-semibold text-slate-900">
                 <tr>
-                  <td colSpan={4} className="px-3 py-2.5 text-left border-r border-slate-200">
+                  <td colSpan={5} className="px-3 py-2.5 text-left border-r border-slate-200">
                     Tổng cộng ({summary.studentsWithAttendance}/{filteredRows.length} HS đã đi học)
                   </td>
                   {SLOT_KEYS.map((slotKey) => (

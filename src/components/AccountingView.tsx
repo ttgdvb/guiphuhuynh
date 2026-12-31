@@ -148,7 +148,7 @@ interface AccountingViewProps {
 }
 
 type PaymentFilter = 'all' | 'unpaid' | 'paid' | 'has_debt' | 'missing_phone' | 'new_this_month';
-type LedgerSortMode = 'default' | 'join_newest' | 'join_oldest' | 'class_join_newest' | 'name_asc';
+type LedgerSortMode = 'class' | 'default' | 'join_newest' | 'join_oldest' | 'class_join_newest' | 'name_asc';
 type AccountingTaskMode = 'schedule_ledger' | 'attended_billing';
 
 function formatShortDateFromIso(raw: string | null | undefined): string {
@@ -276,8 +276,8 @@ export function AccountingView({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
-  const [ledgerSortMode, setLedgerSortMode] = useState<LedgerSortMode>('default');
-  const [attendedSortMode, setAttendedSortMode] = useState<AttendedBillingSortMode>('name_asc');
+  const [ledgerSortMode, setLedgerSortMode] = useState<LedgerSortMode>('class');
+  const [attendedSortMode, setAttendedSortMode] = useState<AttendedBillingSortMode>('class');
   const [selectedMathClassId, setSelectedMathClassId] = useState<string>('all');
   const [mathClassRosters, setMathClassRosters] = useState<Record<string, ClassRoster>>({});
   /** Students billed in another grade's ledger, as found by the last load of this branch/month/grade */
@@ -1197,6 +1197,48 @@ export function AccountingView({
     [rows, isInSelectedClassList],
   );
 
+  // Whole-grade lists follow the class order: Toán classes, then KNS, then the other subjects' classes
+  const classOrder = useMemo(() => {
+    const ordered = [
+      ...rootClassesForGrade.filter((cls) => isMathServerClass(cls, branchSubjectsById)),
+      ...rootClassesForGrade.filter((cls) => !isMathServerClass(cls, branchSubjectsById)),
+      ...supplementaryClassesForGrade,
+    ];
+    const order = new Map<string, number>();
+    for (const cls of ordered) {
+      const clsKey = toIdKey(cls.id);
+      if (clsKey && !order.has(clsKey)) order.set(clsKey, order.size);
+    }
+    return order;
+  }, [rootClassesForGrade, supplementaryClassesForGrade, branchSubjectsById]);
+
+  // Keeps the given order inside each class; students without a class come last
+  const orderByClass = useCallback(
+    <T extends { studentKey: string; fullName: string }>(list: T[]): T[] => {
+      const orderOf = (r: T) =>
+        classOrder.get(homeClassOf(r.studentKey, r.fullName) ?? '') ?? classOrder.size;
+      return [...list].sort((a, b) => orderOf(a) - orderOf(b));
+    },
+    [classOrder, homeClassOf],
+  );
+
+  // Class shown in the "Lớp" column. The subject is added only when two classes share a name.
+  const classNameOf = useCallback(
+    (studentKey: string, fullName: string): string => {
+      if (homeClassLookup.homeById.size === 0) return '';
+      const home = homeClassOf(studentKey, fullName);
+      const cls = home ? activeClassById.get(home) : undefined;
+      if (!cls) return 'Chưa xếp lớp';
+      const subjectName =
+        branchSubjectsById.get(toIdKey(cls.subjectId) || '')?.name || cls.subjectName;
+      const isSharedName = selectedGradeClasses.some(
+        (other) => toIdKey(other.id) !== home && other.name.trim() === cls.name.trim(),
+      );
+      return isSharedName && subjectName ? `${cls.name} (${subjectName})` : cls.name;
+    },
+    [homeClassLookup, homeClassOf, activeClassById, branchSubjectsById, selectedGradeClasses],
+  );
+
   const sortedClassScopedRows = useMemo(() => {
     const withResolvedJoin = classScopedRows.map((row) => {
       const resolved = resolveRowJoinDate(row);
@@ -1221,8 +1263,14 @@ export function AccountingView({
     if (ledgerSortMode === 'name_asc') {
       return sortLedgerRowsByName(withResolvedJoin);
     }
-    return withResolvedJoin;
-  }, [classScopedRows, ledgerSortMode, resolveRowJoinDate, resolveStudentClassJoinInfo]);
+    return ledgerSortMode === 'class' ? orderByClass(withResolvedJoin) : withResolvedJoin;
+  }, [
+    classScopedRows,
+    ledgerSortMode,
+    resolveRowJoinDate,
+    resolveStudentClassJoinInfo,
+    orderByClass,
+  ]);
 
   const newThisMonthCount = useMemo(
     () =>
@@ -1247,7 +1295,7 @@ export function AccountingView({
     if (!attendanceSnapshot) return [];
     const isBilledElsewhere = (studentKey: string) =>
       otherGradeStudents.scope === ledgerScope && otherGradeStudents.byId.has(studentKey);
-    return buildAttendedBillingRows({
+    const billingRows = buildAttendedBillingRows({
       snapshot: attendanceSnapshot,
       config,
       scopedLedgerRows: classScopedRows.filter((r) => !isBilledElsewhere(r.studentKey)),
@@ -1264,6 +1312,7 @@ export function AccountingView({
       classJoinInfoByStudent: classJoinInfoMapForScope,
       sortMode: attendedSortMode,
     });
+    return attendedSortMode === 'class' ? orderByClass(billingRows) : billingRows;
   }, [
     attendanceSnapshot,
     isInSelectedClassList,
@@ -1282,6 +1331,7 @@ export function AccountingView({
     manuallyEditedJoinKeys,
     classJoinInfoMapForScope,
     attendedSortMode,
+    orderByClass,
   ]);
 
   // Sync export data up to App header CTA (respects active task, class filter & active sort order)
@@ -1294,6 +1344,8 @@ export function AccountingView({
           formatParallelClasses(parallelClassesOf(r.studentKey, r.fullName)),
         ]),
       );
+    const listClassNames = (list: Array<{ studentKey: string; fullName: string }>) =>
+      Object.fromEntries(list.map((r) => [r.studentKey, classNameOf(r.studentKey, r.fullName)]));
 
     if (accountingTask === 'attended_billing') {
       const targetBillingRows = attendanceOnlyWithSessions
@@ -1309,6 +1361,7 @@ export function AccountingView({
         subjectLabels,
         classFilterLabel: activeClassFilterLabel,
         parallelClassesByStudent: describeParallelClasses(targetBillingRows),
+        classNameByStudent: listClassNames(targetBillingRows),
         headingSuffix: `TÍNH THEO BUỔI ĐÃ HỌC ĐẾN ${formatDisplayDate(attendanceCutoffDate)}`,
         filenamePrefix: 'Ke_toan_Da_hoc',
       };
@@ -1324,6 +1377,7 @@ export function AccountingView({
       subjectLabels,
       classFilterLabel: activeClassFilterLabel,
       parallelClassesByStudent: describeParallelClasses(sortedClassScopedRows),
+      classNameByStudent: listClassNames(sortedClassScopedRows),
     };
   }, [
     selectedBranchId,
@@ -1340,6 +1394,7 @@ export function AccountingView({
     subjectLabels,
     activeClassFilterLabel,
     parallelClassesOf,
+    classNameOf,
   ]);
 
   useEffect(() => {
@@ -3694,7 +3749,7 @@ export function AccountingView({
   };
 
   const handleToggleSortNewestJoin = () => {
-    setLedgerSortMode((prev) => (prev === 'join_newest' ? 'default' : 'join_newest'));
+    setLedgerSortMode((prev) => (prev === 'join_newest' ? 'class' : 'join_newest'));
   };
 
   const handleDirectExportExcel = async () => {
@@ -4454,6 +4509,7 @@ export function AccountingView({
                     : 'border-slate-300 bg-white text-slate-800'
                 }`}
               >
+                <option value="class">Sắp xếp: Theo lớp (Toán/KNS trước)</option>
                 <option value="default">Sắp xếp: Thứ tự sổ</option>
                 <option value="join_newest">Sắp xếp: Mới nhập học trước</option>
                 <option value="join_oldest">Sắp xếp: Nhập học cũ nhất</option>
@@ -4551,6 +4607,7 @@ export function AccountingView({
           snapshot={attendanceSnapshot}
           billingRows={attendedBillingRows}
           parallelClassesOf={parallelClassesOf}
+          classNameOf={classNameOf}
           cutoffDate={attendanceCutoffDate}
           onCutoffDateChange={setAttendanceCutoffDate}
           includeMakeup={attendanceIncludeMakeup}
@@ -4627,7 +4684,7 @@ export function AccountingView({
                   {/* Row 1 */}
                   <tr>
                     <th
-                      colSpan={6}
+                      colSpan={7}
                       rowSpan={2}
                       className="border-r border-b border-slate-500 px-3 py-2 text-center font-bold text-sm bg-white whitespace-nowrap"
                     >
@@ -4676,6 +4733,12 @@ export function AccountingView({
                       className="border-r border-b border-slate-500 px-2 py-1 text-center font-bold min-w-[170px]"
                     >
                       HỌ TÊN
+                    </th>
+                    <th
+                      rowSpan={3}
+                      className="border-r border-b border-slate-500 px-1.5 py-1 text-center font-bold min-w-[72px]"
+                    >
+                      LỚP
                     </th>
                     <th
                       colSpan={2}
@@ -4784,7 +4847,7 @@ export function AccountingView({
                   {visibleRows.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={24}
+                        colSpan={25}
                         className="px-4 py-10 text-center font-sans text-xs text-slate-500 bg-slate-50/40"
                       >
                         <div className="flex flex-col items-center gap-2">
@@ -4894,6 +4957,13 @@ export function AccountingView({
                                 </div>
                               ) : null;
                             })()}
+                          </td>
+
+                          <td
+                            rowSpan={2}
+                            className="border-r border-b border-slate-400 px-1.5 py-1 text-center align-middle font-bold"
+                          >
+                            {classNameOf(row.studentKey, row.fullName)}
                           </td>
 
                           {/* Father phone row */}

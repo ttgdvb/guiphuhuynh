@@ -67,6 +67,8 @@ export interface AccountingExportInput {
   classFilterLabel?: string;
   /** Classes studied in parallel, per `studentKey` (e.g. "3A1 + 3Đ1 (đuổi)") */
   parallelClassesByStudent?: Record<string, string>;
+  /** Class each student is listed under, per `studentKey` */
+  classNameByStudent?: Record<string, string>;
   /** Optional suffix displayed on E1 (e.g. "TÍNH THEO BUỔI ĐÃ HỌC ĐẾN 15/04/2026") */
   headingSuffix?: string;
   /** Optional filename prefix (defaults to "Ke_toan") */
@@ -74,8 +76,8 @@ export interface AccountingExportInput {
 }
 
 /**
- * Exports the monthly accounting sheet matching the exact 21-column (A..U),
- * 5-row header, 2-row-per-student (Bố / Mẹ) format of the user's PDF template.
+ * Exports the monthly accounting sheet based on the user's PDF template:
+ * 5-row header, 2-row-per-student (Bố / Mẹ), plus class and join-date columns.
  */
 export async function exportAccountingToExcel(input: AccountingExportInput): Promise<string> {
   if (input.rows.length === 0) {
@@ -93,7 +95,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
       : `Lop ${input.gradeLevel} ${input.yearMonth}`,
   );
   const ws = workbook.addWorksheet(sheetTitle, {
-    views: [{ showGridLines: true, state: 'frozen', xSplit: 2, ySplit: 5 }],
+    views: [{ showGridLines: true, state: 'frozen', xSplit: 3, ySplit: 5 }],
     pageSetup: {
       orientation: 'landscape',
       paperSize: 9, // A4
@@ -112,51 +114,53 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     },
   });
 
-  // Merge exact 5-row header structure (22 columns A..V with Ngày nhập học at col E).
-  // Col W (parallel classes) comes last so the file can still be imported by column position.
-  const LAST_COL = 23;
-  ws.mergeCells('A1:E2');
-  ws.mergeCells('F1:W1');
-  ws.mergeCells('F2:Q2');
-  ws.mergeCells('R2:W2');
+  // Merge exact 5-row header structure (Lớp at col C, Ngày nhập học at col F).
+  // Col X (parallel classes) comes last so the file can still be imported by column position.
+  const LAST_COL = 24;
+  ws.mergeCells('A1:F2');
+  ws.mergeCells('G1:X1');
+  ws.mergeCells('G2:R2');
+  ws.mergeCells('S2:X2');
 
   ws.mergeCells('A3:A5');
   ws.mergeCells('B3:B5');
-  ws.mergeCells('C3:D5');
-  ws.mergeCells('E3:E5');
+  ws.mergeCells('C3:C5');
+  ws.mergeCells('D3:E5');
+  ws.mergeCells('F3:F5');
 
-  ws.mergeCells('F3:H3');
-  ws.mergeCells('I3:K3');
-  ws.mergeCells('L3:N3');
-  ws.mergeCells('O3:Q3');
+  ws.mergeCells('G3:I3');
+  ws.mergeCells('J3:L3');
+  ws.mergeCells('M3:O3');
+  ws.mergeCells('P3:R3');
 
-  ws.mergeCells('R3:R5');
   ws.mergeCells('S3:S5');
   ws.mergeCells('T3:T5');
   ws.mergeCells('U3:U5');
   ws.mergeCells('V3:V5');
   ws.mergeCells('W3:W5');
+  ws.mergeCells('X3:X5');
 
-  ws.mergeCells('F4:G4');
-  ws.mergeCells('H4:H5');
-  ws.mergeCells('I4:J4');
-  ws.mergeCells('K4:K5');
-  ws.mergeCells('L4:M4');
-  ws.mergeCells('N4:N5');
-  ws.mergeCells('O4:P4');
-  ws.mergeCells('Q4:Q5');
+  ws.mergeCells('G4:H4');
+  ws.mergeCells('I4:I5');
+  ws.mergeCells('J4:K4');
+  ws.mergeCells('L4:L5');
+  ws.mergeCells('M4:N4');
+  ws.mergeCells('O4:O5');
+  ws.mergeCells('P4:Q4');
+  ws.mergeCells('R4:R5');
 
   ws.getCell('A1').value = formatAccountingListHeading(input.gradeLevel, input.classFilterLabel);
-  ws.getCell('F1').value = input.headingSuffix
+  ws.getCell('G1').value = input.headingSuffix
     ? `${monthHeading} — ${input.headingSuffix}`
     : monthHeading;
-  ws.getCell('F2').value = 'Môn';
-  ws.getCell('R2').value = 'Đơn vị tính: Nghìn đồng';
+  ws.getCell('G2').value = 'Môn';
+  ws.getCell('S2').value = 'Đơn vị tính: Nghìn đồng';
 
   ws.getCell('A3').value = 'STT';
   ws.getCell('B3').value = 'HỌ TÊN';
-  ws.getCell('C3').value = 'SĐT';
-  ws.getCell('E3').value = 'Ngày nhập học';
+  ws.getCell('C3').value = 'LỚP';
+  ws.getCell('D3').value = 'SĐT';
+  ws.getCell('F3').value = 'Ngày nhập học';
 
   const labels: AccountingSubjectLabels = {
     math: input.subjectLabels?.math?.trim() || 'Toán',
@@ -165,32 +169,32 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     english: input.subjectLabels?.english?.trim() || 'Tiếng Anh',
   };
 
-  ws.getCell('F3').value = labels.math;
-  ws.getCell('I3').value = labels.chemistry;
-  ws.getCell('L3').value = labels.physics;
-  ws.getCell('O3').value = labels.english;
+  ws.getCell('G3').value = labels.math;
+  ws.getCell('J3').value = labels.chemistry;
+  ws.getCell('M3').value = labels.physics;
+  ws.getCell('P3').value = labels.english;
 
-  ws.getCell('R3').value = 'Số tiền';
-  ws.getCell('S3').value = 'Ngày thu';
-  ws.getCell('T3').value = 'Người thu';
-  ws.getCell('U3').value = 'Người nộp';
-  ws.getCell('V3').value = 'Ghi chú';
-  ws.getCell('W3').value = 'Lớp học song song';
+  ws.getCell('S3').value = 'Số tiền';
+  ws.getCell('T3').value = 'Ngày thu';
+  ws.getCell('U3').value = 'Người thu';
+  ws.getCell('V3').value = 'Người nộp';
+  ws.getCell('W3').value = 'Ghi chú';
+  ws.getCell('X3').value = 'Lớp học song song';
 
-  ws.getCell('F4').value = monthHeading;
-  ws.getCell('H4').value = 'Nợ cũ';
-  ws.getCell('I4').value = monthHeading;
-  ws.getCell('K4').value = 'Nợ cũ';
-  ws.getCell('L4').value = monthHeading;
-  ws.getCell('N4').value = 'Nợ cũ';
-  ws.getCell('O4').value = monthHeading;
-  ws.getCell('Q4').value = 'Nợ cũ';
+  ws.getCell('G4').value = monthHeading;
+  ws.getCell('I4').value = 'Nợ cũ';
+  ws.getCell('J4').value = monthHeading;
+  ws.getCell('L4').value = 'Nợ cũ';
+  ws.getCell('M4').value = monthHeading;
+  ws.getCell('O4').value = 'Nợ cũ';
+  ws.getCell('P4').value = monthHeading;
+  ws.getCell('R4').value = 'Nợ cũ';
 
   const sessionAmountPairs: Array<[string, string]> = [
-    ['F5', 'G5'],
-    ['I5', 'J5'],
-    ['L5', 'M5'],
-    ['O5', 'P5'],
+    ['G5', 'H5'],
+    ['J5', 'K5'],
+    ['M5', 'N5'],
+    ['P5', 'Q5'],
   ];
   for (const [sCell, aCell] of sessionAmountPairs) {
     ws.getCell(sCell).value = 'Số buổi';
@@ -198,7 +202,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   }
 
   // Style all header cells
-  const oldDebtHeaderCols = new Set([8, 11, 14, 17]);
+  const oldDebtHeaderCols = new Set([9, 12, 15, 18]);
   for (let r = 1; r <= 5; r++) {
     for (let c = 1; c <= LAST_COL; c++) {
       const cell = ws.getCell(r, c);
@@ -234,15 +238,15 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     const r1 = 6 + index * 2;
     const r2 = r1 + 1;
 
-    // Merge vertical cells for columns A, B, and E..V
+    // Merge vertical cells for every column except the Bố / Mẹ phone pair (D, E)
     const verticalMergeCols = [
-      'A', 'B',
-      'E',
-      'F', 'G', 'H',
-      'I', 'J', 'K',
-      'L', 'M', 'N',
-      'O', 'P', 'Q',
-      'R', 'S', 'T', 'U', 'V', 'W',
+      'A', 'B', 'C',
+      'F',
+      'G', 'H', 'I',
+      'J', 'K', 'L',
+      'M', 'N', 'O',
+      'P', 'Q', 'R',
+      'S', 'T', 'U', 'V', 'W', 'X',
     ];
     for (const colLetter of verticalMergeCols) {
       ws.mergeCells(`${colLetter}${r1}:${colLetter}${r2}`);
@@ -250,43 +254,44 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
 
     ws.getCell(`A${r1}`).value = index + 1;
     ws.getCell(`B${r1}`).value = row.fullName;
-    ws.getCell(`C${r1}`).value = 'Bố';
-    ws.getCell(`D${r1}`).value = row.fatherPhone || '';
-    ws.getCell(`C${r2}`).value = 'Mẹ';
-    ws.getCell(`D${r2}`).value = row.motherPhone || '';
-    ws.getCell(`E${r1}`).value = formatJoinDateDisplay(row.joinDate);
+    ws.getCell(`C${r1}`).value = input.classNameByStudent?.[row.studentKey] || '';
+    ws.getCell(`D${r1}`).value = 'Bố';
+    ws.getCell(`E${r1}`).value = row.fatherPhone || '';
+    ws.getCell(`D${r2}`).value = 'Mẹ';
+    ws.getCell(`E${r2}`).value = row.motherPhone || '';
+    ws.getCell(`F${r1}`).value = formatJoinDateDisplay(row.joinDate);
 
-    ws.getCell(`F${r1}`).value = row.mathSessions || null;
-    ws.getCell(`G${r1}`).value = row.mathAmount || null;
-    ws.getCell(`H${r1}`).value = row.mathOldDebt || null;
+    ws.getCell(`G${r1}`).value = row.mathSessions || null;
+    ws.getCell(`H${r1}`).value = row.mathAmount || null;
+    ws.getCell(`I${r1}`).value = row.mathOldDebt || null;
 
-    ws.getCell(`I${r1}`).value = row.chemistrySessions || null;
-    ws.getCell(`J${r1}`).value = row.chemistryAmount || null;
-    ws.getCell(`K${r1}`).value = row.chemistryOldDebt || null;
+    ws.getCell(`J${r1}`).value = row.chemistrySessions || null;
+    ws.getCell(`K${r1}`).value = row.chemistryAmount || null;
+    ws.getCell(`L${r1}`).value = row.chemistryOldDebt || null;
 
-    ws.getCell(`L${r1}`).value = row.physicsSessions || null;
-    ws.getCell(`M${r1}`).value = row.physicsAmount || null;
-    ws.getCell(`N${r1}`).value = row.physicsOldDebt || null;
+    ws.getCell(`M${r1}`).value = row.physicsSessions || null;
+    ws.getCell(`N${r1}`).value = row.physicsAmount || null;
+    ws.getCell(`O${r1}`).value = row.physicsOldDebt || null;
 
-    ws.getCell(`O${r1}`).value = row.englishSessions || null;
-    ws.getCell(`P${r1}`).value = row.englishAmount || null;
-    ws.getCell(`Q${r1}`).value = row.englishOldDebt || null;
+    ws.getCell(`P${r1}`).value = row.englishSessions || null;
+    ws.getCell(`Q${r1}`).value = row.englishAmount || null;
+    ws.getCell(`R${r1}`).value = row.englishOldDebt || null;
 
     const autoTotal = computeRowAutoTotal(row);
     if (row.paidAmount >= 0) {
-      ws.getCell(`R${r1}`).value = row.paidAmount;
+      ws.getCell(`S${r1}`).value = row.paidAmount;
     } else {
-      ws.getCell(`R${r1}`).value = {
-        formula: `SUM(G${r1},H${r1},J${r1},K${r1},M${r1},N${r1},P${r1},Q${r1})`,
+      ws.getCell(`S${r1}`).value = {
+        formula: `SUM(H${r1},I${r1},K${r1},L${r1},N${r1},O${r1},Q${r1},R${r1})`,
         result: autoTotal,
       };
     }
 
-    ws.getCell(`S${r1}`).value = row.paidDate || '';
-    ws.getCell(`T${r1}`).value = row.collector || '';
-    ws.getCell(`U${r1}`).value = row.payer || '';
-    ws.getCell(`V${r1}`).value = row.note || '';
-    ws.getCell(`W${r1}`).value = input.parallelClassesByStudent?.[row.studentKey] || '';
+    ws.getCell(`T${r1}`).value = row.paidDate || '';
+    ws.getCell(`U${r1}`).value = row.collector || '';
+    ws.getCell(`V${r1}`).value = row.payer || '';
+    ws.getCell(`W${r1}`).value = row.note || '';
+    ws.getCell(`X${r1}`).value = input.parallelClassesByStudent?.[row.studentKey] || '';
 
     // Apply formatting and borders on both r1 and r2
     for (let r = r1; r <= r2; r++) {
@@ -296,14 +301,14 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
         cell.font = {
           name: FONT_NAME,
           size: 10,
-          bold: c === 18,
+          bold: c === 19,
           color: { argb: 'FF0F172A' },
         };
         cell.border = FULL_BORDERS;
         cell.alignment = {
-          horizontal: c === 2 ? 'left' : c === 4 ? 'left' : 'center',
+          horizontal: c === 2 ? 'left' : c === 5 ? 'left' : 'center',
           vertical: 'middle',
-          wrapText: c === 2 || c >= 20,
+          wrapText: c === 2 || c === 3 || c >= 21,
         };
 
         if (oldDebtHeaderCols.has(c)) {
@@ -313,10 +318,10 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     }
 
     // Number formats
-    for (const col of ['F', 'I', 'L', 'O']) {
+    for (const col of ['G', 'J', 'M', 'P']) {
       ws.getCell(`${col}${r1}`).numFmt = sessionFmt;
     }
-    for (const col of ['G', 'H', 'J', 'K', 'M', 'N', 'P', 'Q', 'R']) {
+    for (const col of ['H', 'I', 'K', 'L', 'N', 'O', 'Q', 'R', 'S']) {
       ws.getCell(`${col}${r1}`).numFmt = numFmt;
     }
 
@@ -333,25 +338,25 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
       (input.highlightMissingPhone && !row.motherPhone.trim() && !row.fatherPhone.trim());
 
     if (yellowFather) {
-      ws.getCell(`D${r1}`).fill = HIGHLIGHT_YELLOW_FILL;
+      ws.getCell(`E${r1}`).fill = HIGHLIGHT_YELLOW_FILL;
     }
     if (yellowMother) {
-      ws.getCell(`D${r2}`).fill = HIGHLIGHT_YELLOW_FILL;
+      ws.getCell(`E${r2}`).fill = HIGHLIGHT_YELLOW_FILL;
     }
   });
 
   // Summary total row at bottom
   const totalRowNum = 6 + input.rows.length * 2;
-  ws.mergeCells(`A${totalRowNum}:E${totalRowNum}`);
+  ws.mergeCells(`A${totalRowNum}:F${totalRowNum}`);
   ws.getCell(`A${totalRowNum}`).value = `TỔNG CỘNG (${input.rows.length} học sinh)`;
 
   const lastDataRow = totalRowNum - 1;
-  const sumCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R'];
+  const sumCols = ['G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S'];
   for (const col of sumCols) {
     ws.getCell(`${col}${totalRowNum}`).value = {
       formula: `SUM(${col}6:${col}${lastDataRow})`,
     };
-    ws.getCell(`${col}${totalRowNum}`).numFmt = ['F', 'I', 'L', 'O'].includes(col)
+    ws.getCell(`${col}${totalRowNum}`).numFmt = ['G', 'J', 'M', 'P'].includes(col)
       ? sessionFmt
       : numFmt;
   }
@@ -378,27 +383,28 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   ws.columns = [
     { width: 5.5 }, // A: STT
     { width: 24 }, // B: HỌ TÊN
-    { width: 5 }, // C: Bố / Mẹ
-    { width: 14 }, // D: SĐT
-    { width: 12 }, // E: Ngày nhập học
-    { width: 7.5 }, // F: Toán buổi
-    { width: 9 }, // G: Toán tiền
-    { width: 8.5 }, // H: Toán nợ cũ
-    { width: 7.5 }, // I: Hóa buổi
-    { width: 9 }, // J: Hóa tiền
-    { width: 8.5 }, // K: Hóa nợ cũ
-    { width: 7.5 }, // L: Lý buổi
-    { width: 9 }, // M: Lý tiền
-    { width: 8.5 }, // N: Lý nợ cũ
-    { width: 7.5 }, // O: Anh buổi
-    { width: 9 }, // P: Anh tiền
-    { width: 8.5 }, // Q: Anh nợ cũ
-    { width: 10.5 }, // R: Số tiền
-    { width: 12 }, // S: Ngày thu
-    { width: 14 }, // T: Người thu
-    { width: 14 }, // U: Người nộp
-    { width: 11 }, // V: Ghi chú
-    { width: 20 }, // W: Lớp học song song
+    { width: 11 }, // C: Lớp
+    { width: 5 }, // D: Bố / Mẹ
+    { width: 14 }, // E: SĐT
+    { width: 12 }, // F: Ngày nhập học
+    { width: 7.5 }, // G: Toán buổi
+    { width: 9 }, // H: Toán tiền
+    { width: 8.5 }, // I: Toán nợ cũ
+    { width: 7.5 }, // J: Hóa buổi
+    { width: 9 }, // K: Hóa tiền
+    { width: 8.5 }, // L: Hóa nợ cũ
+    { width: 7.5 }, // M: Lý buổi
+    { width: 9 }, // N: Lý tiền
+    { width: 8.5 }, // O: Lý nợ cũ
+    { width: 7.5 }, // P: Anh buổi
+    { width: 9 }, // Q: Anh tiền
+    { width: 8.5 }, // R: Anh nợ cũ
+    { width: 10.5 }, // S: Số tiền
+    { width: 12 }, // T: Ngày thu
+    { width: 14 }, // U: Người thu
+    { width: 14 }, // V: Người nộp
+    { width: 11 }, // W: Ghi chú
+    { width: 20 }, // X: Lớp học song song
   ];
 
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
@@ -495,14 +501,21 @@ export async function importAccountingFromExcel(
     throw new Error('File Excel trống hoặc không có dữ liệu hợp lệ.');
   }
 
-  // Detect whether this is the 2-row-per-student accounting template (has "Bố"/"Mẹ" in column C)
+  // Detect whether this is the 2-row-per-student accounting template: "Bố"/"Mẹ" sit in column C,
+  // or in column D when the file has the class column
   let boMeRowCount = 0;
   let templateStartRow = -1;
+  let classShift = 0;
   for (let r = 1; r <= Math.min(ws.rowCount, 30); r++) {
-    const colC = normalizeHeader(cellToString(ws.getCell(r, 3)));
-    if (colC === 'bo' || colC === 'me') {
+    const labelCol = [3, 4].find((c) =>
+      ['bo', 'me'].includes(normalizeHeader(cellToString(ws.getCell(r, c)))),
+    );
+    if (labelCol) {
       boMeRowCount += 1;
-      if (templateStartRow === -1) templateStartRow = r;
+      if (templateStartRow === -1) {
+        templateStartRow = r;
+        classShift = labelCol - 3;
+      }
     }
   }
 
@@ -512,12 +525,12 @@ export async function importAccountingFromExcel(
     // Detect whether column 5 (E) is "Ngày nhập học" (22-col format) or subject 1 (legacy 21-col format)
     const subjectLabels: Partial<AccountingSubjectLabels> = {};
     const headerRow = Math.max(1, templateStartRow - 3);
-    const col5HeaderNorm = normalizeHeader(cellToString(ws.getCell(headerRow, 5)));
+    const col5HeaderNorm = normalizeHeader(cellToString(ws.getCell(headerRow, 5 + classShift)));
     const hasJoinDateCol =
       col5HeaderNorm.includes('nhap hoc') ||
       col5HeaderNorm.includes('ngay vao') ||
       col5HeaderNorm.includes('bat dau');
-    const colShift = hasJoinDateCol ? 1 : 0;
+    const colShift = classShift + (hasJoinDateCol ? 1 : 0);
 
     const s1Label = cellToString(ws.getCell(headerRow, 5 + colShift));
     const s2Label = cellToString(ws.getCell(headerRow, 8 + colShift));
@@ -539,16 +552,21 @@ export async function importAccountingFromExcel(
     // Parse 2-row-per-student accounting template
     for (let r = templateStartRow; r <= ws.rowCount; r += 2) {
       const nameRaw = cellToString(ws.getCell(r, 2));
-      const label1 = normalizeHeader(cellToString(ws.getCell(r, 3)));
-      const label2 = r + 1 <= ws.rowCount ? normalizeHeader(cellToString(ws.getCell(r + 1, 3))) : '';
+      const label1 = normalizeHeader(cellToString(ws.getCell(r, 3 + classShift)));
+      const label2 = r + 1 <= ws.rowCount ? normalizeHeader(cellToString(ws.getCell(r + 1, 3 + classShift))) : '';
       const isTotalRow = normalizeHeader(cellToString(ws.getCell(r, 1))).startsWith('tong');
       if (isTotalRow) break;
+      // A merged title row between students takes one row, not a Bố / Mẹ pair
+      if (nameRaw && nameRaw === cellToString(ws.getCell(r, 1)) && label1 !== 'bo' && label1 !== 'me') {
+        r -= 1;
+        continue;
+      }
       if (!nameRaw && label1 !== 'bo') continue;
       if (!nameRaw) continue;
 
-      const phone1 = formatPhoneClean(cellToString(ws.getCell(r, 4)));
+      const phone1 = formatPhoneClean(cellToString(ws.getCell(r, 4 + classShift)));
       const phone2 =
-        r + 1 <= ws.rowCount ? formatPhoneClean(cellToString(ws.getCell(r + 1, 4))) : '';
+        r + 1 <= ws.rowCount ? formatPhoneClean(cellToString(ws.getCell(r + 1, 4 + classShift))) : '';
 
       const fatherPhone = label1 === 'me' ? phone2 : phone1;
       const motherPhone = label2 === 'bo' ? phone1 : phone2;
@@ -563,7 +581,7 @@ export async function importAccountingFromExcel(
       row.fatherPhone = fatherPhone;
       row.motherPhone = motherPhone;
       if (hasJoinDateCol) {
-        row.joinDate = formatJoinDateDisplay(cellToString(ws.getCell(r, 5)));
+        row.joinDate = formatJoinDateDisplay(cellToString(ws.getCell(r, 5 + classShift)));
       }
       row.mathSessions = Math.max(0, cellToNumber(ws.getCell(r, 5 + colShift)));
       row.mathAmount = Math.max(0, cellToNumber(ws.getCell(r, 6 + colShift)));
@@ -733,6 +751,7 @@ export interface AttendedSessionsExportRow {
   totalSupplementary: number;
   note: string;
   detailNote: string;
+  className: string;
   parallelClasses: string;
 }
 
@@ -768,7 +787,7 @@ export async function exportAttendedSessionsToExcel(input: {
       : `Tinh_tien Khoi ${input.gradeLevel}`,
   );
   const ws = workbook.addWorksheet(sheetTitle, {
-    views: [{ showGridLines: true, state: 'frozen', xSplit: 2, ySplit: 5 }],
+    views: [{ showGridLines: true, state: 'frozen', xSplit: 3, ySplit: 5 }],
     pageSetup: {
       orientation: 'landscape',
       paperSize: 9,
@@ -779,8 +798,8 @@ export async function exportAttendedSessionsToExcel(input: {
     },
   });
 
-  const lastColLetter = input.includeOldDebt ? 'V' : 'T';
-  const totalCols = input.includeOldDebt ? 22 : 20;
+  const lastColLetter = input.includeOldDebt ? 'W' : 'U';
+  const totalCols = input.includeOldDebt ? 23 : 21;
 
   ws.mergeCells(`A1:${lastColLetter}1`);
   ws.getCell('A1').value = `${formatAccountingListHeading(input.gradeLevel, input.classFilterLabel)} — TÍNH HỌC PHÍ THEO SỐ BUỔI ĐÃ HỌC ĐẾN ${input.cutoffDateDisplay}`;
@@ -801,42 +820,44 @@ export async function exportAttendedSessionsToExcel(input: {
 
   ws.getRow(3).height = 6;
 
-  // Row 4 & 5: Grouped headers (col D = Ngày nhập học)
+  // Row 4 & 5: Grouped headers (col C = Lớp, col E = Ngày nhập học)
   ws.mergeCells('A4:A5');
   ws.mergeCells('B4:B5');
   ws.mergeCells('C4:C5');
   ws.mergeCells('D4:D5');
-  ws.mergeCells('E4:F4');
-  ws.mergeCells('G4:H4');
-  ws.mergeCells('I4:J4');
-  ws.mergeCells('K4:L4');
-  ws.mergeCells('M4:M5');
+  ws.mergeCells('E4:E5');
+  ws.mergeCells('F4:G4');
+  ws.mergeCells('H4:I4');
+  ws.mergeCells('J4:K4');
+  ws.mergeCells('L4:M4');
   ws.mergeCells('N4:N5');
+  ws.mergeCells('O4:O5');
 
   ws.getCell('A4').value = 'STT';
   ws.getCell('B4').value = 'Họ tên học sinh';
-  ws.getCell('C4').value = 'SĐT Bố / Mẹ';
-  ws.getCell('D4').value = 'Ngày nhập học';
-  ws.getCell('E4').value = `${input.subjectLabels.math} (${input.unitPrices.math}k/b)`;
-  ws.getCell('G4').value = `${input.subjectLabels.chemistry} (${input.unitPrices.chemistry}k/b)`;
-  ws.getCell('I4').value = `${input.subjectLabels.physics} (${input.unitPrices.physics}k/b)`;
-  ws.getCell('K4').value = `${input.subjectLabels.english} (${input.unitPrices.english}k/b)`;
-  ws.getCell('M4').value = 'Tổng buổi';
-  ws.getCell('N4').value = 'Tiền đã học';
+  ws.getCell('C4').value = 'Lớp';
+  ws.getCell('D4').value = 'SĐT Bố / Mẹ';
+  ws.getCell('E4').value = 'Ngày nhập học';
+  ws.getCell('F4').value = `${input.subjectLabels.math} (${input.unitPrices.math}k/b)`;
+  ws.getCell('H4').value = `${input.subjectLabels.chemistry} (${input.unitPrices.chemistry}k/b)`;
+  ws.getCell('J4').value = `${input.subjectLabels.physics} (${input.unitPrices.physics}k/b)`;
+  ws.getCell('L4').value = `${input.subjectLabels.english} (${input.unitPrices.english}k/b)`;
+  ws.getCell('N4').value = 'Tổng buổi';
+  ws.getCell('O4').value = 'Tiền đã học';
 
-  const pairCols = ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
+  const pairCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M'];
   for (let i = 0; i < pairCols.length; i += 2) {
     ws.getCell(`${pairCols[i]}5`).value = 'Buổi';
     ws.getCell(`${pairCols[i + 1]}5`).value = 'Số tiền';
   }
 
-  let colOffset = 15; // O = 15
+  let colOffset = 16; // P = 16
   if (input.includeOldDebt) {
-    ws.mergeCells('O4:O5');
     ws.mergeCells('P4:P5');
-    ws.getCell('O4').value = 'Nợ cũ';
-    ws.getCell('P4').value = 'Tổng phải thu';
-    colOffset = 17; // Q = 17
+    ws.mergeCells('Q4:Q5');
+    ws.getCell('P4').value = 'Nợ cũ';
+    ws.getCell('Q4').value = 'Tổng phải thu';
+    colOffset = 18; // R = 18
   }
 
   const tailHeaders = ['Nghỉ P', 'Nghỉ K', 'Tăng cường', 'Ghi chú / %', 'Chi tiết điểm danh', 'Lớp học song song'];
@@ -859,9 +880,9 @@ export async function exportAttendedSessionsToExcel(input: {
         pattern: 'solid',
         fgColor: {
           argb:
-            c === 14 || (input.includeOldDebt && c === 16)
+            c === 15 || (input.includeOldDebt && c === 17)
               ? 'FFCCFBF1'
-              : input.includeOldDebt && c === 15
+              : input.includeOldDebt && c === 16
                 ? 'FFECECE2'
                 : 'FFE2E8F0',
         },
@@ -886,6 +907,7 @@ export async function exportAttendedSessionsToExcel(input: {
     const baseValues: Array<string | number | null | ExcelJS.CellFormulaValue> = [
       idx + 1,
       row.fullName,
+      row.className,
       phoneDisplay,
       formatJoinDateDisplay(row.joinDate),
       row.mathAttended || null,
@@ -897,11 +919,11 @@ export async function exportAttendedSessionsToExcel(input: {
       row.englishAttended || null,
       row.englishAmount || null,
       {
-        formula: `SUM(E${rowNum},G${rowNum},I${rowNum},K${rowNum})`,
+        formula: `SUM(F${rowNum},H${rowNum},J${rowNum},L${rowNum})`,
         result: row.totalAttended,
       },
       {
-        formula: `SUM(F${rowNum},H${rowNum},J${rowNum},L${rowNum})`,
+        formula: `SUM(G${rowNum},I${rowNum},K${rowNum},M${rowNum})`,
         result: row.totalAttendedAmount,
       },
     ];
@@ -910,7 +932,7 @@ export async function exportAttendedSessionsToExcel(input: {
       baseValues.push(
         row.totalOldDebt || null,
         {
-          formula: `N${rowNum}+O${rowNum}`,
+          formula: `O${rowNum}+P${rowNum}`,
           result: row.grandTotal,
         },
       );
@@ -930,14 +952,14 @@ export async function exportAttendedSessionsToExcel(input: {
       const cell = r.getCell(colNum);
       cell.value = val;
       const isMoneyCol =
-        colNum === 6 ||
-        colNum === 8 ||
-        colNum === 10 ||
-        colNum === 12 ||
-        colNum === 14 ||
-        (input.includeOldDebt && (colNum === 15 || colNum === 16));
+        colNum === 7 ||
+        colNum === 9 ||
+        colNum === 11 ||
+        colNum === 13 ||
+        colNum === 15 ||
+        (input.includeOldDebt && (colNum === 16 || colNum === 17));
       const isSessionCol =
-        colNum === 5 || colNum === 7 || colNum === 9 || colNum === 11 || colNum === 13;
+        colNum === 6 || colNum === 8 || colNum === 10 || colNum === 12 || colNum === 14;
 
       if (isMoneyCol) cell.numFmt = numFmt;
       if (isSessionCol) cell.numFmt = sessionFmt;
@@ -945,17 +967,17 @@ export async function exportAttendedSessionsToExcel(input: {
       cell.font = {
         name: FONT_NAME,
         size: 10,
-        bold: colNum === 14 || (input.includeOldDebt && colNum === 16),
+        bold: colNum === 15 || (input.includeOldDebt && colNum === 17),
         color: { argb: 'FF0F172A' },
       };
       cell.alignment = {
         horizontal:
-          colNum === 2 || colNum === 3 || colNum >= totalCols - 1 ? 'left' : 'center',
+          colNum === 2 || colNum === 4 || colNum >= totalCols - 1 ? 'left' : 'center',
         vertical: 'middle',
-        wrapText: colNum === 2 || colNum === 3 || colNum >= totalCols - 1,
+        wrapText: (colNum >= 2 && colNum <= 4) || colNum >= totalCols - 1,
       };
       cell.border = FULL_BORDERS;
-      if (input.includeOldDebt && colNum === 15) {
+      if (input.includeOldDebt && colNum === 16) {
         cell.fill = OLD_DEBT_FILL;
       }
     });
@@ -965,24 +987,24 @@ export async function exportAttendedSessionsToExcel(input: {
   const lastRowNum = totalRowNum - 1;
   const totalRow = ws.getRow(totalRowNum);
   totalRow.height = 24;
-  ws.mergeCells(`A${totalRowNum}:D${totalRowNum}`);
+  ws.mergeCells(`A${totalRowNum}:E${totalRowNum}`);
   totalRow.getCell(1).value = `TỔNG CỘNG (${input.rows.length} học sinh)`;
 
   const sumColIndices = input.includeOldDebt
-    ? [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    : [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+    ? [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    : [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
 
   for (const colNum of sumColIndices) {
     const colLetter = ws.getColumn(colNum).letter;
     const cell = totalRow.getCell(colNum);
     cell.value = { formula: `SUM(${colLetter}6:${colLetter}${lastRowNum})` };
     const isMoneyCol =
-      colNum === 6 ||
-      colNum === 8 ||
-      colNum === 10 ||
-      colNum === 12 ||
-      colNum === 14 ||
-      (input.includeOldDebt && (colNum === 15 || colNum === 16));
+      colNum === 7 ||
+      colNum === 9 ||
+      colNum === 11 ||
+      colNum === 13 ||
+      colNum === 15 ||
+      (input.includeOldDebt && (colNum === 16 || colNum === 17));
     cell.numFmt = isMoneyCol ? numFmt : sessionFmt;
   }
 
@@ -998,48 +1020,50 @@ export async function exportAttendedSessionsToExcel(input: {
     ? [
         { width: 5.5 }, // A: STT
         { width: 24 }, // B: Họ tên
-        { width: 22 }, // C: SĐT
-        { width: 13 }, // D: Ngày nhập học
-        { width: 7.5 }, // E: Toán buổi
-        { width: 10 }, // F: Toán tiền
-        { width: 7.5 }, // G: Hóa buổi
-        { width: 10 }, // H: Hóa tiền
-        { width: 7.5 }, // I: Lý buổi
-        { width: 10 }, // J: Lý tiền
-        { width: 7.5 }, // K: Anh buổi
-        { width: 10 }, // L: Anh tiền
-        { width: 9.5 }, // M: Tổng buổi
-        { width: 12 }, // N: Tiền đã học
-        { width: 10 }, // O: Nợ cũ
-        { width: 13 }, // P: Tổng phải thu
-        { width: 8 }, // Q: Nghỉ P
-        { width: 8 }, // R: Nghỉ K
-        { width: 10 }, // S: Tăng cường
-        { width: 12 }, // T: Ghi chú
-        { width: 28 }, // U: Chi tiết điểm danh
-        { width: 20 }, // V: Lớp học song song
+        { width: 11 }, // C: Lớp
+        { width: 22 }, // D: SĐT
+        { width: 13 }, // E: Ngày nhập học
+        { width: 7.5 }, // F: Toán buổi
+        { width: 10 }, // G: Toán tiền
+        { width: 7.5 }, // H: Hóa buổi
+        { width: 10 }, // I: Hóa tiền
+        { width: 7.5 }, // J: Lý buổi
+        { width: 10 }, // K: Lý tiền
+        { width: 7.5 }, // L: Anh buổi
+        { width: 10 }, // M: Anh tiền
+        { width: 9.5 }, // N: Tổng buổi
+        { width: 12 }, // O: Tiền đã học
+        { width: 10 }, // P: Nợ cũ
+        { width: 13 }, // Q: Tổng phải thu
+        { width: 8 }, // R: Nghỉ P
+        { width: 8 }, // S: Nghỉ K
+        { width: 10 }, // T: Tăng cường
+        { width: 12 }, // U: Ghi chú
+        { width: 28 }, // V: Chi tiết điểm danh
+        { width: 20 }, // W: Lớp học song song
       ]
     : [
         { width: 5.5 }, // A: STT
         { width: 24 }, // B: Họ tên
-        { width: 22 }, // C: SĐT
-        { width: 13 }, // D: Ngày nhập học
-        { width: 7.5 }, // E: Toán buổi
-        { width: 10 }, // F: Toán tiền
-        { width: 7.5 }, // G: Hóa buổi
-        { width: 10 }, // H: Hóa tiền
-        { width: 7.5 }, // I: Lý buổi
-        { width: 10 }, // J: Lý tiền
-        { width: 7.5 }, // K: Anh buổi
-        { width: 10 }, // L: Anh tiền
-        { width: 9.5 }, // M: Tổng buổi
-        { width: 12 }, // N: Tiền đã học
-        { width: 8 }, // O: Nghỉ P
-        { width: 8 }, // P: Nghỉ K
-        { width: 10 }, // Q: Tăng cường
-        { width: 12 }, // R: Ghi chú
-        { width: 28 }, // S: Chi tiết điểm danh
-        { width: 20 }, // T: Lớp học song song
+        { width: 11 }, // C: Lớp
+        { width: 22 }, // D: SĐT
+        { width: 13 }, // E: Ngày nhập học
+        { width: 7.5 }, // F: Toán buổi
+        { width: 10 }, // G: Toán tiền
+        { width: 7.5 }, // H: Hóa buổi
+        { width: 10 }, // I: Hóa tiền
+        { width: 7.5 }, // J: Lý buổi
+        { width: 10 }, // K: Lý tiền
+        { width: 7.5 }, // L: Anh buổi
+        { width: 10 }, // M: Anh tiền
+        { width: 9.5 }, // N: Tổng buổi
+        { width: 12 }, // O: Tiền đã học
+        { width: 8 }, // P: Nghỉ P
+        { width: 8 }, // Q: Nghỉ K
+        { width: 10 }, // R: Tăng cường
+        { width: 12 }, // S: Ghi chú
+        { width: 28 }, // T: Chi tiết điểm danh
+        { width: 20 }, // U: Lớp học song song
       ];
 
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
