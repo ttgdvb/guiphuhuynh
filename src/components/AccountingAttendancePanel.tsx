@@ -16,7 +16,7 @@ import {
   computeEffectiveAttendedCount,
   computeSubjectAmount,
   createBlankLedgerRow,
-  formatClassExitBadge,
+  formatStoppedBadge,
   formatClassJoinBadge,
   formatJoinDateDisplay,
   formatMonthHeading,
@@ -34,7 +34,7 @@ import type {
   AccountingSubjectKey,
   AccountingSubjectLabels,
   StudentAttendanceTally,
-  StudentClassExitInfo,
+  StudentStoppedInfo,
   StudentClassJoinInfo,
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
@@ -57,7 +57,7 @@ export interface AttendedBillingRow {
   classJoinInfo?: StudentClassJoinInfo | null;
   note: string;
   inLedger: boolean;
-  classExit?: StudentClassExitInfo | null;
+  stoppedInfo?: StudentStoppedInfo | null;
   counts: Record<AccountingSubjectKey, number>;
   amounts: Record<AccountingSubjectKey, number>;
   oldDebts: Record<AccountingSubjectKey, number>;
@@ -102,7 +102,7 @@ export interface BuildAttendedBillingParams {
   manuallyEditedJoinKeys?: Set<string>;
   /** Separate class-level join / transfer metadata per student */
   classJoinInfoByStudent?: Record<string, StudentClassJoinInfo | null>;
-  exitInfoByStudent?: Record<string, StudentClassExitInfo>;
+  stoppedInfoByStudent?: Record<string, StudentStoppedInfo>;
   sortMode?: AttendedBillingSortMode;
 }
 
@@ -149,7 +149,7 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
     admissionDateByStudent,
     manuallyEditedJoinKeys,
     classJoinInfoByStudent,
-    exitInfoByStudent,
+    stoppedInfoByStudent,
     sortMode = 'name_asc',
   } = params;
 
@@ -259,7 +259,7 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
       classJoinInfo,
       note,
       inLedger: Boolean(ledgerRow),
-      classExit: tally?.classExit ?? ledgerRow?.exitInfo ?? exitInfoByStudent?.[studentKey] ?? null,
+      stoppedInfo: stoppedInfoByStudent?.[studentKey] ?? null,
       counts,
       amounts,
       oldDebts,
@@ -381,7 +381,6 @@ export function convertAttendedBillingToLedgerRows(
       highlightName: row.highlightName,
       highlightFatherPhone: row.highlightFatherPhone,
       highlightMotherPhone: row.highlightMotherPhone,
-      exitInfo: row.classExit ?? null,
     };
   });
 }
@@ -534,8 +533,8 @@ export function AccountingAttendancePanel({
     try {
       const exportRows: AttendedSessionsExportRow[] = filteredRows.map((r) => {
         const details: string[] = [];
-        const exitBadge = formatClassExitBadge(r.classExit);
-        if (exitBadge) details.push(exitBadge);
+        const stoppedBadge = formatStoppedBadge(r.stoppedInfo);
+        if (stoppedBadge) details.push(stoppedBadge);
         for (const k of SLOT_KEYS) {
           const mini = formatBreakdownMini(r.breakdowns[k], countOptions);
           if (mini) details.push(`${subjectLabels[k]}: ${mini}`);
@@ -972,7 +971,7 @@ export function AccountingAttendancePanel({
                     .filter(Boolean)
                     .join(' · ');
 
-                  const exitBadge = formatClassExitBadge(row.classExit);
+                  const stoppedBadge = formatStoppedBadge(row.stoppedInfo);
                   const isNewThisMonth = isJoinedInYearMonth(row.joinDate, yearMonth);
                   const classJoinBadge = formatClassJoinBadge(
                     row.classJoinInfo,
@@ -989,9 +988,9 @@ export function AccountingAttendancePanel({
                           <span className="font-semibold text-slate-900 leading-snug">
                             {row.fullName}
                           </span>
-                          {exitBadge && (
+                          {stoppedBadge && (
                             <span className="inline-block rounded bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 leading-none">
-                              {exitBadge}
+                              {stoppedBadge}
                             </span>
                           )}
                         </div>

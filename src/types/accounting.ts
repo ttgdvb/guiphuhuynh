@@ -73,12 +73,12 @@ export interface AccountingLedgerRow {
   /** Local UI metadata (not stored in Firestore) */
   persistedInDb?: boolean;
   sourceLabel?: 'firebase' | 'server' | 'import' | 'manual';
-  exitInfo?: StudentClassExitInfo | null;
 }
 
-export interface StudentClassExitInfo {
+/** A student who left the center entirely (profile status), never a single class exit */
+export interface StudentStoppedInfo {
+  /** ISO YYYY-MM-DD, empty when the server gives no date */
   endedOn: string;
-  reason?: string | null;
 }
 
 export interface StudentClassJoinInfo {
@@ -126,7 +126,6 @@ export interface StudentAttendanceTally {
   bySubject: Record<AccountingSubjectKey, SubjectAttendanceBreakdown>;
   /** Class-level start date from monthly-attendance (classJoin.startsOn), NOT admission date */
   classJoinDate?: string | null;
-  classExit?: StudentClassExitInfo | null;
 }
 
 export interface AccountingAttendanceSnapshot {

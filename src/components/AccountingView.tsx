@@ -66,15 +66,16 @@ import {
   extractServerUnitPriceThousand,
   extractStudentAdmissionDateIso,
   extractStudentClassJoinHistory,
+  extractStudentStoppedInfo,
   extractSubjectLabels,
   findMissingSessionsBeforeTimetableChange,
   formatAccountingListHeading,
-  formatClassExitBadge,
   formatClassJoinBadge,
   formatJoinDateDisplay,
   formatMonthHeading,
   formatNumberDisplay,
   formatPhoneClean,
+  formatStoppedBadge,
   getCurrentYearMonthVietnam,
   getMonthDateBounds,
   getPreviousYearMonth,
@@ -86,7 +87,6 @@ import {
   isRootAccountingClass,
   listAttendedSessionDatesInMonth,
   listClosedClassStays,
-  normalizeClassExitInfo,
   normalizeGradeLevel,
   normalizeNameKey,
   parseJoinDateToIso,
@@ -117,7 +117,7 @@ import type {
   AccountingSubjectKey,
   AccountingSubjectSlots,
   AccountingSyncSummary,
-  StudentClassExitInfo,
+  StudentStoppedInfo,
   StudentClassJoinInfo,
 } from '../types/accounting';
 import type { AuthUser, Branch } from '../types/report';
@@ -227,7 +227,7 @@ export function AccountingView({
   const [mathClassRosters, setMathClassRosters] = useState<
     Record<string, { studentIds: string[]; normNames: string[] }>
   >({});
-  const [exitInfoByStudent, setExitInfoByStudent] = useState<Record<string, StudentClassExitInfo>>(
+  const [stoppedInfoByStudent, setStoppedInfoByStudent] = useState<Record<string, StudentStoppedInfo>>(
     {},
   );
   /** Authoritative student admission dates ("Ngày nhập học" / firstStartedOn), NEVER class transfer dates */
@@ -282,6 +282,7 @@ export function AccountingView({
   const phoneLoadedBranchRef = useRef<string>('');
   const fetchedDetailIdsByBranchRef = useRef<Map<string, Set<string>>>(new Map());
   const admissionCacheByBranchRef = useRef<Map<string, Record<string, string>>>(new Map());
+  const stoppedCacheByBranchRef = useRef<Map<string, Record<string, StudentStoppedInfo>>>(new Map());
   const classHistoryCacheByBranchRef = useRef<
     Map<
       string,
@@ -528,7 +529,6 @@ export function AccountingView({
     setRawAttendanceCache(null);
     setAttendanceNoteOverrides({});
     setAttendanceCutoffDate(getTodayVietnamDate());
-    setExitInfoByStudent({});
     setClassStartFallbackByClass({});
     setManuallyEditedJoinKeys(new Set());
     autoFetchedAttendanceKeyRef.current = '';
@@ -539,6 +539,7 @@ export function AccountingView({
     setServerPhoneMap(new Map());
     phoneLoadedBranchRef.current = '';
     setAdmissionDateByStudent(admissionCacheByBranchRef.current.get(selectedBranchId) ?? {});
+    setStoppedInfoByStudent(stoppedCacheByBranchRef.current.get(selectedBranchId) ?? {});
     setClassJoinHistoryByStudent(classHistoryCacheByBranchRef.current.get(selectedBranchId) ?? {});
   }, [selectedBranchId]);
 
@@ -598,6 +599,7 @@ export function AccountingView({
 
       try {
         const detailMap = await fetchStudentDetailsBatch(branchId, missingIds, 8);
+        const branchStopped = { ...(stoppedCacheByBranchRef.current.get(branchId) ?? {}) };
         const branchAdmissions = { ...(admissionCacheByBranchRef.current.get(branchId) ?? {}) };
         const branchHistory = { ...(classHistoryCacheByBranchRef.current.get(branchId) ?? {}) };
 
@@ -606,6 +608,9 @@ export function AccountingView({
           if (admIso) {
             branchAdmissions[stId] = admIso;
           }
+          const stopped = extractStudentStoppedInfo(detail);
+          if (stopped) branchStopped[stId] = stopped;
+          else delete branchStopped[stId];
           const hist = extractStudentClassJoinHistory(detail);
           if (hist.allJoins.length > 0) {
             branchHistory[stId] = hist;
@@ -616,6 +621,8 @@ export function AccountingView({
 
         admissionCacheByBranchRef.current.set(branchId, branchAdmissions);
         classHistoryCacheByBranchRef.current.set(branchId, branchHistory);
+        stoppedCacheByBranchRef.current.set(branchId, branchStopped);
+        setStoppedInfoByStudent(branchStopped);
         setAdmissionDateByStudent(branchAdmissions);
         setClassJoinHistoryByStudent(branchHistory);
 
@@ -676,7 +683,6 @@ export function AccountingView({
     (async () => {
       try {
         const nextRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
-        const nextExitInfo: Record<string, StudentClassExitInfo> = {};
         const nextClassStartsByClass: Record<string, Record<string, string>> = {};
         const rosterStudentIdSet = new Set<string>();
 
@@ -744,13 +750,6 @@ export function AccountingView({
                   }
                   const fullName = (st.fullName || '').trim();
                   if (fullName) nameSet.add(normalizeNameKey(fullName));
-                  const exitInfo = normalizeClassExitInfo(st.classExit);
-                  if (stId && exitInfo) {
-                    const prevExit = nextExitInfo[stId];
-                    if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
-                      nextExitInfo[stId] = exitInfo;
-                    }
-                  }
                 }
               }
 
@@ -768,9 +767,6 @@ export function AccountingView({
         );
         if (reqId !== rosterSeqRef.current) return;
         setMathClassRosters(nextRosters);
-        if (Object.keys(nextExitInfo).length > 0) {
-          setExitInfoByStudent((prev) => ({ ...prev, ...nextExitInfo }));
-        }
         if (Object.keys(nextClassStartsByClass).length > 0) {
           setClassStartFallbackByClass((prev) => ({ ...prev, ...nextClassStartsByClass }));
         }
@@ -1169,7 +1165,7 @@ export function AccountingView({
       isNonMathFilter: selectedMathClassId === '__non_math__',
       allMathRosterIds: rosterLookup.allRoot.studentIds,
       allMathRosterNames: rosterLookup.allRoot.normNames,
-      exitInfoByStudent,
+      stoppedInfoByStudent,
       admissionDateByStudent,
       manuallyEditedJoinKeys,
       classJoinInfoByStudent: classJoinInfoMapForScope,
@@ -1188,7 +1184,7 @@ export function AccountingView({
     attendanceIncludeMakeup,
     attendanceIncludeSupplementary,
     attendanceIncludeOldDebt,
-    exitInfoByStudent,
+    stoppedInfoByStudent,
     admissionDateByStudent,
     manuallyEditedJoinKeys,
     classJoinInfoMapForScope,
@@ -1523,7 +1519,6 @@ export function AccountingView({
       const enrolledNameFallback = new Map<string, string>();
       const enrolledAnyGradeStudentIds = new Set<string>();
       const syncedClassRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
-      const syncedExitInfo: Record<string, StudentClassExitInfo> = {};
       const syncedClassStartByClass: Record<string, Record<string, string>> = {};
 
       // Stay already counted per student + class, used to add earlier stays in the same class
@@ -1748,14 +1743,6 @@ export function AccountingView({
               const studentKey = toIdKey(st.studentId);
               if (!studentKey) continue;
 
-              const exitInfo = normalizeClassExitInfo(st.classExit);
-              if (exitInfo) {
-                const prevExit = syncedExitInfo[studentKey];
-                if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
-                  syncedExitInfo[studentKey] = exitInfo;
-                }
-              }
-
               const attJoinIso = parseJoinDateToIso(st.classJoin?.startsOn);
               if (attJoinIso) {
                 classStartDates[studentKey] = pickLaterIsoDate(
@@ -1828,7 +1815,6 @@ export function AccountingView({
       );
 
       setMathClassRosters(syncedClassRosters);
-      setExitInfoByStudent(syncedExitInfo);
       if (Object.keys(syncedClassStartByClass).length > 0) {
         setClassStartFallbackByClass((prev) => ({ ...prev, ...syncedClassStartByClass }));
       }
@@ -2183,7 +2169,6 @@ export function AccountingView({
           '';
         base.joinDate = formatJoinDateDisplay(resolvedJoinRaw);
         base.note = base.note || savedProfile?.defaultNote || '';
-        base.exitInfo = syncedExitInfo[studentKey] ?? base.exitInfo ?? null;
 
         const classInfo = enrolledStudentClassSessions.get(studentKey);
         const hasAuthoritativeServerData =
@@ -2788,7 +2773,6 @@ export function AccountingView({
 
       // Keep class rosters, class-start fallbacks & exit metadata in sync with fetched monthly attendance
       const { from: monthFrom, to: monthTo } = getMonthDateBounds(yearMonth);
-      const attendedExitUpdates: Record<string, StudentClassExitInfo> = {};
       const attendedClassStartUpdates: Record<string, Record<string, string>> = {};
       const attendedStudentIds = new Set<string>();
       for (const item of classResults) {
@@ -2821,13 +2805,6 @@ export function AccountingView({
             }
             const nm = (st.fullName || '').trim();
             if (nm) nameSet.add(normalizeNameKey(nm));
-            const exitInfo = normalizeClassExitInfo(st.classExit);
-            if (stId && exitInfo) {
-              const prevExit = attendedExitUpdates[stId];
-              if (!prevExit || exitInfo.endedOn > prevExit.endedOn) {
-                attendedExitUpdates[stId] = exitInfo;
-              }
-            }
           }
           next[item.classId] = {
             studentIds: Array.from(idSet),
@@ -2839,9 +2816,6 @@ export function AccountingView({
         }
         return next;
       });
-      if (Object.keys(attendedExitUpdates).length > 0) {
-        setExitInfoByStudent((prev) => ({ ...prev, ...attendedExitUpdates }));
-      }
       if (Object.keys(attendedClassStartUpdates).length > 0) {
         setClassStartFallbackByClass((prev) => ({ ...prev, ...attendedClassStartUpdates }));
       }
@@ -4330,9 +4304,7 @@ export function AccountingView({
                               </button>
                             </div>
                             {(() => {
-                              const badge = formatClassExitBadge(
-                                row.exitInfo ?? exitInfoByStudent[row.studentKey] ?? null,
-                              );
+                              const badge = formatStoppedBadge(stoppedInfoByStudent[row.studentKey]);
                               return badge ? (
                                 <div className="px-1.5 mt-0.5">
                                   <span className="inline-block rounded bg-amber-100/90 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-900 leading-none">

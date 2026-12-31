@@ -6,8 +6,8 @@ import type {
   AccountingSubjectLabels,
   AccountingSubjectSlots,
   StudentAttendanceTally,
-  StudentClassExitInfo,
   StudentClassJoinInfo,
+  StudentStoppedInfo,
   SubjectAttendanceBreakdown,
 } from '../types/accounting';
 import {
@@ -667,25 +667,24 @@ export function resolveClassExitEffectiveEndDate(
   return subtractOneDayIso(endedOn);
 }
 
-export function normalizeClassExitInfo(
-  classExit?: { endedOn?: string | null; reason?: string | null } | null,
-): StudentClassExitInfo | null {
-  const endedOn = toIsoDatePrefix(classExit?.endedOn);
-  if (!endedOn) return null;
-  return {
-    endedOn,
-    reason: classExit?.reason ?? null,
-  };
+/**
+ * Returns info only when the student's own profile says they stopped studying at the center.
+ * Leaving or changing a single class never counts as stopping.
+ */
+export function extractStudentStoppedInfo(
+  student: ServerStudentRecord | null | undefined,
+): StudentStoppedInfo | null {
+  if (String(student?.status ?? '').trim().toLowerCase() !== 'stopped') return null;
+  const latest = (items: Array<{ endedOn?: string | null }> | null | undefined) =>
+    (items ?? []).reduce((acc, it) => pickLaterIsoDate(acc, it?.endedOn), '');
+  return { endedOn: latest(student?.studyPeriods) || latest(student?.enrollments) };
 }
 
-export function formatClassExitBadge(classExit?: StudentClassExitInfo | null): string {
-  if (!classExit?.endedOn) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(classExit.endedOn);
-  const shortDate = m ? `${m[3]}/${m[2]}` : classExit.endedOn;
-  if (String(classExit.reason ?? '').toUpperCase() === 'TRANSFER') {
-    return `Chuyển đi ${shortDate}`;
-  }
-  return `Nghỉ từ ${shortDate}`;
+export function formatStoppedBadge(info?: StudentStoppedInfo | null): string {
+  if (!info) return '';
+  return info.endedOn
+    ? `Đã nghỉ hẳn ${formatJoinDateDisplay(info.endedOn).slice(0, 5)}`
+    : 'Đã nghỉ hẳn';
 }
 
 function diffIsoDays(earlierIso: string, laterIso: string): number | null {
@@ -1736,14 +1735,12 @@ export function aggregateMonthlyAttendanceToDate(params: {
       const studentKey = toIdKey(st?.studentId);
       if (!studentKey) continue;
       const fullName = (st.fullName || '').trim();
-      const exitInfo = normalizeClassExitInfo(st.classExit);
       const classJoinIso = parseJoinDateToIso(st.classJoin?.startsOn);
 
       let tally = byStudentId[studentKey];
       if (!tally) {
         tally = createEmptyStudentAttendanceTally(studentKey, fullName);
         if (classJoinIso) tally.classJoinDate = classJoinIso;
-        if (exitInfo) tally.classExit = exitInfo;
         byStudentId[studentKey] = tally;
       } else {
         if (!tally.fullName && fullName) {
@@ -1751,9 +1748,6 @@ export function aggregateMonthlyAttendanceToDate(params: {
         }
         if (classJoinIso) {
           tally.classJoinDate = pickLaterIsoDate(tally.classJoinDate, classJoinIso);
-        }
-        if (exitInfo && (!tally.classExit || exitInfo.endedOn > tally.classExit.endedOn)) {
-          tally.classExit = exitInfo;
         }
       }
 
