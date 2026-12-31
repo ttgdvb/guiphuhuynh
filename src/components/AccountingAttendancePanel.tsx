@@ -90,12 +90,8 @@ export interface BuildAttendedBillingParams {
   includeMakeup: boolean;
   includeSupplementary: boolean;
   includeOldDebt: boolean;
-  scopedRosterStudentIds?: Set<string> | null;
-  scopedRosterNormNames?: Set<string> | null;
-  excludeRootStudents?: boolean;
-  isNonMathFilter?: boolean;
-  allMathRosterIds?: Set<string> | null;
-  allMathRosterNames?: Set<string> | null;
+  /** Whether a student is billed in the selected class list; omit to include everyone */
+  isStudentInScope?: ((studentKey: string, fullName: string) => boolean) | null;
   /** Authoritative student admission dates (`firstStartedOn` / `studyPeriods`) */
   admissionDateByStudent?: Record<string, string>;
   /** Students whose `joinDate` was manually edited in this session */
@@ -140,12 +136,7 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
     includeMakeup,
     includeSupplementary,
     includeOldDebt,
-    scopedRosterStudentIds,
-    scopedRosterNormNames,
-    excludeRootStudents,
-    isNonMathFilter,
-    allMathRosterIds,
-    allMathRosterNames,
+    isStudentInScope,
     admissionDateByStudent,
     manuallyEditedJoinKeys,
     classJoinInfoByStudent,
@@ -294,27 +285,9 @@ export function buildAttendedBillingRows(params: BuildAttendedBillingParams): At
   }
 
   // 2. Include students present in server attendance registers who match the active class filter
-  const isTallyInScope = (tally: StudentAttendanceTally): boolean => {
-    const norm = normalizeNameKey(tally.fullName);
-    const inAnyRoot =
-      Boolean(allMathRosterIds?.has(tally.studentKey)) ||
-      Boolean(norm && allMathRosterNames?.has(norm));
-
-    if (scopedRosterStudentIds || scopedRosterNormNames) {
-      if (excludeRootStudents && inAnyRoot) return false;
-      if (scopedRosterStudentIds?.has(tally.studentKey)) return true;
-      if (norm && scopedRosterNormNames?.has(norm)) return true;
-      return false;
-    }
-    if (isNonMathFilter) {
-      return !inAnyRoot;
-    }
-    return true;
-  };
-
   for (const tally of Object.values(snapshot.byStudentId)) {
     if (!tally.fullName) continue;
-    if (!isTallyInScope(tally)) continue;
+    if (isStudentInScope && !isStudentInScope(tally.studentKey, tally.fullName)) continue;
     const norm = normalizeNameKey(tally.fullName);
     if (map.has(tally.studentKey) || (norm && normToKey.has(norm))) continue;
     const item = buildRow(tally.studentKey, tally.fullName, tally);

@@ -59,7 +59,7 @@ export function LoginForm({ sessionExpiredMessage, onSuccess }: LoginFormProps) 
               Đăng nhập hệ thống
             </h1>
             <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              Sử dụng tài khoản giáo viên của bạn tại Trung tâm Việt Bắc để xem trước và xuất báo cáo cuối ngày.
+              Sử dụng tài khoản giáo viên của bạn tại Trung tâm Việt Bắc để xem trước và xuất báo cáo học tập.
             </p>
           </div>
 

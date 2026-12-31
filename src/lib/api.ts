@@ -147,8 +147,8 @@ export async function fetchClassSessions(
 
 export async function fetchSessionAttendance(
   branchId: string,
-  classId: number,
-  shiftId: number,
+  classId: ServerId,
+  shiftId: ServerId,
   date: string,
   isExtra: boolean,
 ): Promise<AttendanceResponse> {
@@ -535,6 +535,40 @@ export async function fetchClasses(
   );
   if (Array.isArray(data)) return data;
   return Array.isArray(data.items) ? data.items : [];
+}
+
+/** Classes of the branch's open academic year */
+export async function fetchActiveBranchClasses(branchId: string): Promise<ServerClass[]> {
+  const [allClassesRes, yearsRes] = await Promise.allSettled([
+    fetchClasses(branchId),
+    fetchAcademicYears(branchId),
+  ]);
+
+  if (allClassesRes.status === 'rejected') {
+    throw allClassesRes.reason;
+  }
+
+  let classes = allClassesRes.value;
+  const years = yearsRes.status === 'fulfilled' ? yearsRes.value : [];
+  const openYear = years.find((y) => !y.endedOn && !y.lockedAt) ?? null;
+
+  // Filter to currently active classes (open academic year)
+  const openByFlag = classes.filter((c) => c.academicYearOpen !== false);
+  if (openByFlag.length > 0) {
+    classes = openByFlag;
+  }
+
+  if (openYear) {
+    const openYearKey = toIdKey(openYear.id);
+    if (openYearKey) {
+      const inOpenYear = classes.filter((c) => toIdKey(c.academicYearId) === openYearKey);
+      if (inOpenYear.length > 0) {
+        classes = inOpenYear;
+      }
+    }
+  }
+
+  return classes;
 }
 
 export async function fetchClassSchedules(

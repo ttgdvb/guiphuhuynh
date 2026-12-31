@@ -87,6 +87,8 @@ export interface StudentClassJoinInfo {
   /** True when the student transferred from another class (endReason === 'TRANSFER') */
   isTransfer: boolean;
   classId?: string;
+  /** Server enrollment id, needed to read the personal timetable of a catch-up class */
+  enrollmentId?: string;
   endedOn?: string;
   endReason?: string;
   subjectId?: string;

@@ -4,6 +4,7 @@ import { AccountingView } from './components/AccountingView';
 import { CheckoutImagesModal } from './components/CheckoutImagesModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginForm } from './components/LoginForm';
+import { MonthlyScoreView } from './components/MonthlyScoreView';
 import { ReportPreviewSheet } from './components/ReportPreviewSheet';
 import { ReportSidebar } from './components/ReportSidebar';
 import { StaffCheckoutView } from './components/StaffCheckoutView';
@@ -25,8 +26,10 @@ import {
   type GeneratedCheckoutImage,
 } from './lib/checkoutImageExport';
 import {
+  exportMonthlyScoresToExcel,
   exportReportToExcel,
   exportStaffCheckoutsToExcel,
+  type MonthlyScoresExportInput,
   type StaffCheckoutsExportInput,
 } from './lib/excelExport';
 import { exportReportToImages } from './lib/reportImageExport';
@@ -83,6 +86,9 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>('daily_report');
+  const [reportTab, setReportTab] = useState<'daily' | 'monthly'>('daily');
+  // Kept mounted once opened, because building the monthly table reads every session of the month
+  const [monthlyOpened, setMonthlyOpened] = useState(false);
 
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayVietnamDate());
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -126,6 +132,9 @@ export default function App() {
   const [accountingExportData, setAccountingExportData] =
     useState<AccountingExportInput | null>(null);
 
+  const [monthlyScoreExportData, setMonthlyScoreExportData] =
+    useState<MonthlyScoresExportInput | null>(null);
+
   const sessionsReqSeq = useRef(0);
   const attendanceReqSeq = useRef(0);
 
@@ -149,6 +158,8 @@ export default function App() {
     setBranches([]);
     setSelectedBranchId('');
     setActiveTab('daily_report');
+    setReportTab('daily');
+    setMonthlyOpened(false);
     resetSessionAndAttendance();
     setSessionExpiredMessage('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
   }, [resetSessionAndAttendance]);
@@ -610,6 +621,30 @@ export default function App() {
     }
   }, [accountingExportData, exporting]);
 
+  const handleExportMonthlyScores = async () => {
+    if (!monthlyScoreExportData || exporting) return;
+    setExporting(true);
+    setExportError(null);
+    setExportSuccessFile(null);
+
+    try {
+      setExportSuccessFile(await exportMonthlyScoresToExcel(monthlyScoreExportData));
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Xuất file Excel điểm tháng thất bại. Vui lòng thử lại.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleReportTabChange = (tab: 'daily' | 'monthly') => {
+    setReportTab(tab);
+    if (tab === 'monthly') setMonthlyOpened(true);
+    setExportSuccessFile(null);
+    setExportError(null);
+  };
+
   const handleTabChange = (tab: MainTab) => {
     setActiveTab(tab);
     setExportSuccessFile(null);
@@ -622,6 +657,8 @@ export default function App() {
     setBranches([]);
     setSelectedBranchId('');
     setActiveTab('daily_report');
+    setReportTab('daily');
+    setMonthlyOpened(false);
     setSessionExpiredMessage(null);
     resetSessionAndAttendance();
   };
@@ -695,7 +732,7 @@ export default function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Báo cáo cuối ngày
+                Báo cáo học tập
               </button>
 
               <button
@@ -748,7 +785,7 @@ export default function App() {
                 Đăng xuất
               </button>
 
-              {activeTab === 'daily_report' && (
+              {activeTab === 'daily_report' && reportTab === 'daily' && (
                 <>
                   <button
                     type="button"
@@ -770,6 +807,18 @@ export default function App() {
                     {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
                   </button>
                 </>
+              )}
+
+              {activeTab === 'daily_report' && reportTab === 'monthly' && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportMonthlyScores()}
+                  disabled={!monthlyScoreExportData || exporting}
+                  className="h-10 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  {exporting ? 'Đang tạo Excel...' : 'Xuất Excel'}
+                </button>
               )}
 
               {activeTab === 'staff_checkouts' && (
@@ -812,7 +861,7 @@ export default function App() {
                   : 'text-slate-600'
               }`}
             >
-              Báo cáo cuối ngày
+              Báo cáo học tập
             </button>
             <button
               type="button"
@@ -863,6 +912,48 @@ export default function App() {
           )}
 
           {activeTab === 'daily_report' && (
+            <div
+              role="tablist"
+              aria-label="Chọn loại báo cáo học tập"
+              className="self-start inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg"
+            >
+              {(
+                [
+                  ['daily', 'Báo cáo theo ngày'],
+                  ['monthly', 'Tổng hợp điểm cuối tháng'],
+                ] as const
+              ).map(([tab, label]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={reportTab === tab}
+                  onClick={() => handleReportTabChange(tab)}
+                  className={`h-9 px-4 rounded-md text-sm font-semibold transition-colors whitespace-nowrap ${
+                    reportTab === tab
+                      ? 'bg-white text-teal-800 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {monthlyOpened && (
+            <div hidden={activeTab !== 'daily_report' || reportTab !== 'monthly'}>
+              <MonthlyScoreView
+                branches={branches}
+                branchesLoading={branchesLoading}
+                selectedBranchId={selectedBranchId}
+                onBranchChange={handleBranchChange}
+                onExportDataChange={setMonthlyScoreExportData}
+              />
+            </div>
+          )}
+
+          {activeTab === 'daily_report' && reportTab === 'daily' && (
             <div className="flex flex-col lg:flex-row items-start gap-6 flex-1">
               <ReportSidebar
                 selectedDate={selectedDate}

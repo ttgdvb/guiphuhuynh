@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { ReportRow } from '../types/report';
+import { SCORE_RANKS, type MonthlySubjectTable } from './monthlyScoreLogic';
 import { buildExportFilename, formatDisplayDate, formatFileDate } from './reportLogic';
 
 export interface ExcelExportInput {
@@ -405,6 +406,123 @@ export async function exportStaffCheckoutsToExcel(
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return filename;
+}
+
+export interface MonthlyScoresExportInput {
+  branchName: string;
+  /** "Khối 9" or "Lớp 9A1" */
+  scopeLabel: string;
+  yearMonth: string;
+  /** Each subject becomes its own worksheet */
+  tables: MonthlySubjectTable[];
+}
+
+export async function exportMonthlyScoresToExcel(input: MonthlyScoresExportInput): Promise<string> {
+  if (input.tables.length === 0) {
+    throw new Error('Không có dữ liệu điểm tháng để xuất Excel.');
+  }
+
+  const [year, month] = input.yearMonth.split('-');
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Trung tâm giáo dục Việt Bắc';
+  workbook.created = new Date();
+  const headers = ['STT', 'HỌ VÀ TÊN', 'LỚP', 'ĐIỂM TB', 'XẾP LOẠI', 'GHI CHÚ'];
+  const lastCol = headers.length;
+
+  for (const table of input.tables) {
+    const worksheet = workbook.addWorksheet(sanitizeSheetName(table.name), {
+      views: [{ state: 'frozen', ySplit: 3, showGridLines: true }],
+    });
+
+    const titles = [
+      `TỔNG HỢP ĐIỂM MÔN ${table.name.toUpperCase()} THÁNG ${month}/${year}`,
+      [input.branchName, input.scopeLabel].filter(Boolean).join(' · ').toUpperCase(),
+    ];
+    titles.forEach((text, i) => {
+      worksheet.mergeCells(i + 1, 1, i + 1, lastCol);
+      const cell = worksheet.getCell(i + 1, 1);
+      cell.value = text;
+      cell.font = {
+        name: FONT_NAME,
+        size: i === 0 ? 14 : 12,
+        bold: true,
+        color: { argb: 'FFDC2626' },
+      };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF08A' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      worksheet.getRow(i + 1).height = i === 0 ? 26 : 22;
+    });
+
+    const headerRow = worksheet.getRow(3);
+    headerRow.values = headers;
+    headerRow.height = 26;
+    for (let col = 1; col <= lastCol; col++) {
+      const cell = headerRow.getCell(col);
+      cell.font = { name: FONT_NAME, size: 11, bold: true, color: { argb: 'FF0F172A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC8F7DC' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = FULL_THIN_BORDERS;
+    }
+
+    table.rows.forEach((row, index) => {
+      const excelRow = worksheet.getRow(4 + index);
+      excelRow.values = [
+        index + 1,
+        row.fullName,
+        row.classNames.join(', '),
+        row.average,
+        row.rank === null ? 'Chưa có điểm' : SCORE_RANKS[row.rank].label,
+        row.note,
+      ];
+      for (let col = 1; col <= lastCol; col++) {
+        const cell = excelRow.getCell(col);
+        const isText = col === 2 || col === 3 || col === lastCol;
+        cell.font = { name: FONT_NAME, size: 11, bold: col === 2 };
+        cell.alignment = {
+          horizontal: isText ? 'left' : 'center',
+          vertical: 'middle',
+          wrapText: col === lastCol,
+        };
+        cell.border = FULL_THIN_BORDERS;
+      }
+      excelRow.getCell(4).numFmt = '0.0';
+      if (row.rank !== row.baseRank) {
+        excelRow.getCell(5).fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFFEF3C7' },
+        };
+      }
+      excelRow.height = Math.max(22, Math.ceil(row.note.length / 65) * 16 + 6);
+    });
+
+    worksheet.autoFilter = {
+      from: { row: 3, column: 1 },
+      to: { row: 3 + table.rows.length, column: lastCol },
+    };
+    const nameWidth = Math.max(24, ...table.rows.map((r) => r.fullName.length + 4));
+    [7, Math.min(36, nameWidth), 18, 12, 16, 70].forEach((width, i) => {
+      worksheet.getColumn(i + 1).width = width;
+    });
+  }
+
+  const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
+  const filename = `Tong_hop_diem_${safeBranch}_${sanitizeSegment(input.scopeLabel)}_${month}-${year}.xlsx`;
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

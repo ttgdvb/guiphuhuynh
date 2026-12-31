@@ -20,12 +20,11 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
-  fetchAcademicYears,
+  fetchActiveBranchClasses,
   fetchCancelledTuitionSessions,
   fetchClassEnrollments,
   fetchClassMonthlyAttendance,
   fetchClassSchedules,
-  fetchClasses,
   fetchEnrollmentCatchupSchedules,
   fetchMonthlyCalendar,
   fetchNotTaughtSessions,
@@ -40,6 +39,7 @@ import {
   toIdKey,
   type ServerClass,
   type ServerClassEnrollment,
+  type ServerClassSchedule,
   type ServerMonthlyAttendanceResponse,
   type ServerStudentRecord,
   type ServerSubject,
@@ -85,6 +85,10 @@ import {
   isMathServerClass,
   isMonthlyAttendanceStudentInMonth,
   isRootAccountingClass,
+  buildTuitionClassStay,
+  pickTuitionHomeStay,
+  resolveTuitionPlacements,
+  listStaysInMonth,
   listAttendedSessionDatesInMonth,
   listClosedClassStays,
   normalizeGradeLevel,
@@ -127,6 +131,7 @@ import {
   convertAttendedBillingToLedgerRows,
   type AttendedBillingSortMode,
 } from './AccountingAttendancePanel';
+import type { TuitionClassStay } from '../lib/accountingLogic';
 
 interface AccountingViewProps {
   user: AuthUser;
@@ -163,6 +168,53 @@ function describeUnmappedClasses(
     return `${subjectName} (lớp ${cls.name})`;
   });
   return `CHƯA TÍNH TIỀN các môn không có trong 4 cột: ${items.join(', ')}. Có thể đổi cột trong "Môn học & Đơn giá".`;
+}
+
+interface ClassRoster {
+  studentIds: string[];
+  normNames: string[];
+  /** Students still in the class at the end of the month */
+  currentIds?: string[];
+  /** Normalized name per student id */
+  nameById?: Record<string, string>;
+}
+
+/** Same subject by server id, or by name when the id is missing */
+function isSameSubjectClass(a: ServerClass, b: ServerClass): boolean {
+  const idA = toIdKey(a.subjectId);
+  const idB = toIdKey(b.subjectId);
+  if (idA && idB) return idA === idB;
+  return Boolean(a.subjectName) && normalizeNameKey(a.subjectName!) === normalizeNameKey(b.subjectName ?? '');
+}
+
+/** Attendance of the other grades' classes, to find students who study in two grades at once */
+async function loadOtherGradeAttendance(
+  branchId: string,
+  classes: ServerClass[],
+  yearMonth: string,
+): Promise<{
+  results: Array<{ cls: ServerClass; data: ServerMonthlyAttendanceResponse }>;
+  failedNames: string[];
+}> {
+  const results: Array<{ cls: ServerClass; data: ServerMonthlyAttendanceResponse }> = [];
+  const failedNames: string[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: 8 }, async () => {
+      while (next < classes.length) {
+        const cls = classes[next++];
+        try {
+          const data = await fetchClassMonthlyAttendance(branchId, cls.id, yearMonth);
+          if (data) results.push({ cls, data });
+          else failedNames.push(cls.name);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) throw err;
+          failedNames.push(cls.name);
+        }
+      }
+    }),
+  );
+  return { results, failedNames };
 }
 
 /** Joins names for a warning, shortening long lists */
@@ -224,9 +276,12 @@ export function AccountingView({
   const [ledgerSortMode, setLedgerSortMode] = useState<LedgerSortMode>('default');
   const [attendedSortMode, setAttendedSortMode] = useState<AttendedBillingSortMode>('name_asc');
   const [selectedMathClassId, setSelectedMathClassId] = useState<string>('all');
-  const [mathClassRosters, setMathClassRosters] = useState<
-    Record<string, { studentIds: string[]; normNames: string[] }>
-  >({});
+  const [mathClassRosters, setMathClassRosters] = useState<Record<string, ClassRoster>>({});
+  /** Students billed in another grade's ledger, as found by the last load of this branch/month/grade */
+  const [otherGradeStudents, setOtherGradeStudents] = useState<{
+    scope: string;
+    byId: Map<string, TuitionClassStay>;
+  }>({ scope: '', byId: new Map() });
   const [stoppedInfoByStudent, setStoppedInfoByStudent] = useState<Record<string, StudentStoppedInfo>>(
     {},
   );
@@ -297,39 +352,6 @@ export function AccountingView({
     () => branches.find((b) => b.id === selectedBranchId) ?? null,
     [branches, selectedBranchId],
   );
-
-  const fetchActiveBranchClasses = useCallback(async (branchId: string): Promise<ServerClass[]> => {
-    const [allClassesRes, yearsRes] = await Promise.allSettled([
-      fetchClasses(branchId),
-      fetchAcademicYears(branchId),
-    ]);
-
-    if (allClassesRes.status === 'rejected') {
-      throw allClassesRes.reason;
-    }
-
-    let classes = allClassesRes.value;
-    const years = yearsRes.status === 'fulfilled' ? yearsRes.value : [];
-    const openYear = years.find((y) => !y.endedOn && !y.lockedAt) ?? null;
-
-    // Filter to currently active classes (open academic year)
-    const openByFlag = classes.filter((c) => c.academicYearOpen !== false);
-    if (openByFlag.length > 0) {
-      classes = openByFlag;
-    }
-
-    if (openYear) {
-      const openYearKey = toIdKey(openYear.id);
-      if (openYearKey) {
-        const inOpenYear = classes.filter((c) => toIdKey(c.academicYearId) === openYearKey);
-        if (inOpenYear.length > 0) {
-          classes = inOpenYear;
-        }
-      }
-    }
-
-    return classes;
-  }, []);
 
   // Auto-discover exact grade levels strictly from the branch's active classes list (GET /api/classes)
   useEffect(() => {
@@ -422,7 +444,7 @@ export function AccountingView({
     return () => {
       active = false;
     };
-  }, [selectedBranchId, fetchActiveBranchClasses]);
+  }, [selectedBranchId]);
 
   const branchSubjectsById = useMemo(() => {
     const map = new Map<string, ServerSubject>();
@@ -682,7 +704,7 @@ export function AccountingView({
 
     (async () => {
       try {
-        const nextRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+        const nextRosters: Record<string, ClassRoster> = {};
         const nextClassStartsByClass: Record<string, Record<string, string>> = {};
         const rosterStudentIdSet = new Set<string>();
 
@@ -707,6 +729,8 @@ export function AccountingView({
 
               const idSet = new Set<string>();
               const nameSet = new Set<string>();
+              const currentIds = new Set<string>();
+              const nameById: Record<string, string> = {};
               const classStartDates: Record<string, string> = {};
 
               if (enrollRes.status === 'fulfilled') {
@@ -719,6 +743,7 @@ export function AccountingView({
                   const stId = toIdKey(enr.studentId ?? enr.student?.id);
                   if (stId) {
                     idSet.add(stId);
+                    if (!end || end > to) currentIds.add(stId);
                     rosterStudentIdSet.add(stId);
                     const startIso = parseJoinDateToIso(enr.startsOn);
                     if (startIso) {
@@ -731,7 +756,10 @@ export function AccountingView({
                     enr.student?.fullName ||
                     ''
                   ).trim();
-                  if (fullName) nameSet.add(normalizeNameKey(fullName));
+                  if (fullName) {
+                    nameSet.add(normalizeNameKey(fullName));
+                    if (stId) nameById[stId] = normalizeNameKey(fullName);
+                  }
                 }
               }
 
@@ -749,13 +777,18 @@ export function AccountingView({
                     }
                   }
                   const fullName = (st.fullName || '').trim();
-                  if (fullName) nameSet.add(normalizeNameKey(fullName));
+                  if (fullName) {
+                    nameSet.add(normalizeNameKey(fullName));
+                    if (stId) nameById[stId] = normalizeNameKey(fullName);
+                  }
                 }
               }
 
               nextRosters[clsKey] = {
                 studentIds: Array.from(idSet),
                 normNames: Array.from(nameSet),
+                currentIds: Array.from(currentIds),
+                nameById,
               };
               if (Object.keys(classStartDates).length > 0) {
                 nextClassStartsByClass[clsKey] = classStartDates;
@@ -894,41 +927,78 @@ export function AccountingView({
 
   const subjectLabels = useMemo(() => extractSubjectLabels(subjectSlots), [subjectSlots]);
 
-  const rosterLookup = useMemo(() => {
-    const byClassId = new Map<string, { studentIds: Set<string>; normNames: Set<string> }>();
-    const rootClassIdSet = new Set(
-      anchorRootClassesForGrade.map((c) => toIdKey(c.id)).filter((id): id is string => Boolean(id)),
-    );
-    const allRootIds = new Set<string>();
-    const allRootNames = new Set<string>();
-
-    for (const [clsKey, roster] of Object.entries(mathClassRosters)) {
-      const idSet = new Set(roster.studentIds);
-      const nameSet = new Set(roster.normNames);
-      byClassId.set(clsKey, { studentIds: idSet, normNames: nameSet });
-      if (rootClassIdSet.has(clsKey)) {
-        for (const id of idSet) allRootIds.add(id);
-        for (const nm of nameSet) allRootNames.add(nm);
+  // Every student is billed in exactly ONE class list (see pickTuitionHomeStay), whatever the number
+  // of classes they studied or attended this month.
+  const homeClassLookup = useMemo(() => {
+    const staysById = new Map<string, TuitionClassStay[]>();
+    const staysByName = new Map<string, TuitionClassStay[]>();
+    const idsByName = new Map<string, string>();
+    for (const cls of selectedGradeClasses) {
+      const clsKey = toIdKey(cls.id);
+      const roster = clsKey ? mathClassRosters[clsKey] : undefined;
+      if (!clsKey || !roster) continue;
+      const currentIds = new Set(roster.currentIds ?? []);
+      for (const id of roster.studentIds) {
+        const stay = buildTuitionClassStay(cls, branchSubjectsById, {
+          isCurrent: currentIds.has(id),
+          startsOn: classStartFallbackByClass[clsKey]?.[id],
+        });
+        staysById.set(id, [...(staysById.get(id) ?? []), stay]);
+        const name = roster.nameById?.[id];
+        if (name && !idsByName.has(name)) idsByName.set(name, id);
+      }
+      const nameStay = buildTuitionClassStay(cls, branchSubjectsById, { isCurrent: false });
+      for (const name of roster.normNames) {
+        staysByName.set(name, [...(staysByName.get(name) ?? []), nameStay]);
       }
     }
 
-    return {
-      byClassId,
-      allRoot: { studentIds: allRootIds, normNames: allRootNames },
-    };
-  }, [mathClassRosters, anchorRootClassesForGrade]);
+    const homeById = new Map<string, string>();
+    for (const [id, stays] of staysById) homeById.set(id, pickTuitionHomeStay(stays)!.classId);
+    // Rows without a server id (Excel import) follow the student of the same name
+    const homeByName = new Map<string, string>();
+    for (const [name, stays] of staysByName) {
+      const id = idsByName.get(name);
+      homeByName.set(name, (id && homeById.get(id)) || pickTuitionHomeStay(stays)!.classId);
+    }
+    return { staysById, homeById, homeByName };
+  }, [mathClassRosters, selectedGradeClasses, branchSubjectsById, classStartFallbackByClass]);
 
-  const matchesRoster = useCallback(
-    (
-      row: AccountingLedgerRow,
-      roster: { studentIds: Set<string>; normNames: Set<string> } | undefined,
-    ): boolean => {
-      if (!roster) return false;
-      if (roster.studentIds.has(row.studentKey)) return true;
-      const norm = normalizeNameKey(row.fullName);
-      return Boolean(norm && roster.normNames.has(norm));
+  const homeClassOf = useCallback(
+    (studentKey: string, fullName: string): string | null =>
+      homeClassLookup.homeById.get(studentKey) ??
+      homeClassLookup.homeByName.get(normalizeNameKey(fullName)) ??
+      null,
+    [homeClassLookup],
+  );
+
+  const anchorRootClassIdSet = useMemo(
+    () => new Set(anchorRootClassesForGrade.map((cls) => toIdKey(cls.id) || '')),
+    [anchorRootClassesForGrade],
+  );
+
+  const isInSelectedClassList = useCallback(
+    (studentKey: string, fullName: string): boolean => {
+      if (selectedMathClassId === 'all') return true;
+      const home = homeClassOf(studentKey, fullName);
+      if (selectedMathClassId === '__non_math__') return !home || !anchorRootClassIdSet.has(home);
+      return home === selectedMathClassId;
     },
-    [],
+    [selectedMathClassId, homeClassOf, anchorRootClassIdSet],
+  );
+
+  const ledgerScope = `${selectedBranchId}|${yearMonth}|${gradeLevel}`;
+
+  const homeClassKeys = useMemo(
+    () =>
+      rows.length > 0
+        ? rows.map((r) => homeClassOf(r.studentKey, r.fullName))
+        : Array.from(homeClassLookup.homeById)
+            .filter(
+              ([id]) => otherGradeStudents.scope !== ledgerScope || !otherGradeStudents.byId.has(id),
+            )
+            .map(([, home]) => home),
+    [rows, homeClassOf, homeClassLookup, otherGradeStudents, ledgerScope],
   );
 
   const mathClassRowCounts = useMemo(() => {
@@ -936,46 +1006,15 @@ export function AccountingView({
     for (const cls of selectedGradeClasses) {
       const clsKey = toIdKey(cls.id);
       if (!clsKey) continue;
-      const roster = rosterLookup.byClassId.get(clsKey);
-      const isSupplementary = hasAnchorRootMode && supplementaryClassIdSet.has(clsKey);
-
-      if (isSupplementary) {
-        if (rows.length > 0 && roster) {
-          counts[clsKey] = rows.filter(
-            (r) => matchesRoster(r, roster) && !matchesRoster(r, rosterLookup.allRoot),
-          ).length;
-        } else if (roster) {
-          let standalone = 0;
-          if (roster.studentIds.size > 0) {
-            for (const id of roster.studentIds) {
-              if (!rosterLookup.allRoot.studentIds.has(id)) standalone += 1;
-            }
-          } else {
-            for (const nm of roster.normNames) {
-              if (!rosterLookup.allRoot.normNames.has(nm)) standalone += 1;
-            }
-          }
-          counts[clsKey] = standalone;
-        } else {
-          counts[clsKey] = 0;
-        }
-      } else if (rows.length > 0 && roster) {
-        counts[clsKey] = rows.filter((r) => matchesRoster(r, roster)).length;
-      } else if (roster) {
-        counts[clsKey] = roster.studentIds.size;
-      } else {
-        counts[clsKey] = typeof cls.assignedStudentCount === 'number' ? cls.assignedStudentCount : 0;
-      }
+      const assigned = typeof cls.assignedStudentCount === 'number' ? cls.assignedStudentCount : 0;
+      counts[clsKey] =
+        mathClassRosters[clsKey] || supplementaryClassIdSet.has(clsKey) ? 0 : assigned;
+    }
+    for (const home of homeClassKeys) {
+      if (home && mathClassRosters[home]) counts[home] = (counts[home] ?? 0) + 1;
     }
     return counts;
-  }, [
-    selectedGradeClasses,
-    rosterLookup,
-    hasAnchorRootMode,
-    supplementaryClassIdSet,
-    rows,
-    matchesRoster,
-  ]);
+  }, [selectedGradeClasses, mathClassRosters, supplementaryClassIdSet, homeClassKeys]);
 
   // Only expose non-root classes as separate lists when they actually contain students
   // who do NOT study Toán or Kỹ năng sống (students who study Toán/KNS are merged into their root class table).
@@ -997,23 +1036,49 @@ export function AccountingView({
     [supplementaryClassesForGrade, mathClassRowCounts, selectedMathClassId],
   );
 
-  const nonMathRowCount = useMemo(() => {
-    if (!hasAnchorRootMode) return 0;
-    if (rows.length > 0) {
-      return rows.filter((r) => !matchesRoster(r, rosterLookup.allRoot)).length;
-    }
-    const standaloneIds = new Set<string>();
-    for (const cls of supplementaryClassesForGrade) {
-      const clsKey = toIdKey(cls.id);
-      if (!clsKey) continue;
-      const roster = rosterLookup.byClassId.get(clsKey);
-      if (!roster) continue;
-      for (const id of roster.studentIds) {
-        if (!rosterLookup.allRoot.studentIds.has(id)) standaloneIds.add(id);
+  const nonMathRowCount = useMemo(
+    () =>
+      hasAnchorRootMode
+        ? homeClassKeys.filter((home) => !home || !anchorRootClassIdSet.has(home)).length
+        : 0,
+    [hasAnchorRootMode, homeClassKeys, anchorRootClassIdSet],
+  );
+
+  // For the selected class: who was merged in from a parallel class, and who is billed elsewhere
+  const parallelStudentNotes = useMemo(() => {
+    const mergedIn: string[] = [];
+    const billedElsewhere: string[] = [];
+    if (!selectedClass) return { mergedIn, billedElsewhere };
+    const classByKey = new Map(selectedGradeClasses.map((cls) => [toIdKey(cls.id) || '', cls]));
+    for (const row of rows) {
+      const stays = homeClassLookup.staysById.get(row.studentKey) ?? [];
+      const home = homeClassLookup.homeById.get(row.studentKey);
+      const homeClass = home ? classByKey.get(home) : undefined;
+      if (stays.length < 2 || !homeClass) continue;
+      if (home === selectedMathClassId) {
+        const others = stays.filter((s) => {
+          const cls = classByKey.get(s.classId);
+          return s.classId !== home && cls && isSameSubjectClass(cls, selectedClass);
+        });
+        if (others.length > 0) {
+          mergedIn.push(`${row.fullName} (từ ${others.map((s) => s.className).join(', ')})`);
+        }
+      } else if (
+        stays.some((s) => s.classId === selectedMathClassId) &&
+        (anchorRootClassIdSet.has(selectedMathClassId) || isSameSubjectClass(homeClass, selectedClass))
+      ) {
+        billedElsewhere.push(`${row.fullName} (${homeClass.name})`);
       }
     }
-    return standaloneIds.size;
-  }, [rows, hasAnchorRootMode, rosterLookup, supplementaryClassesForGrade, matchesRoster]);
+    return { mergedIn, billedElsewhere };
+  }, [
+    rows,
+    selectedClass,
+    selectedMathClassId,
+    selectedGradeClasses,
+    homeClassLookup,
+    anchorRootClassIdSet,
+  ]);
 
   const scopedFallbackClassStarts = useMemo(() => {
     if (selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__') {
@@ -1082,20 +1147,10 @@ export function AccountingView({
   // Scope rows to the selected class:
   // - Root class (Toán / Kỹ năng sống): all students in that class, with ALL their subjects merged in the same row.
   // - Non-root class (separate class): ONLY students in that class who do NOT study Toán or Kỹ năng sống.
-  const classScopedRows = useMemo(() => {
-    if (selectedMathClassId === 'all') return rows;
-    if (selectedMathClassId === '__non_math__') {
-      return rows.filter((r) => !matchesRoster(r, rosterLookup.allRoot));
-    }
-    const roster = rosterLookup.byClassId.get(selectedMathClassId);
-    if (!roster) return [];
-    if (isSelectedSupplementaryClass) {
-      return rows.filter(
-        (r) => matchesRoster(r, roster) && !matchesRoster(r, rosterLookup.allRoot),
-      );
-    }
-    return rows.filter((r) => matchesRoster(r, roster));
-  }, [rows, selectedMathClassId, isSelectedSupplementaryClass, rosterLookup, matchesRoster]);
+  const classScopedRows = useMemo(
+    () => rows.filter((r) => isInSelectedClassList(r.studentKey, r.fullName)),
+    [rows, isInSelectedClassList],
+  );
 
   const sortedClassScopedRows = useMemo(() => {
     const withResolvedJoin = classScopedRows.map((row) => {
@@ -1145,26 +1200,19 @@ export function AccountingView({
 
   const attendedBillingRows = useMemo(() => {
     if (!attendanceSnapshot) return [];
-    const scopedRoster =
-      selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__'
-        ? rosterLookup.byClassId.get(selectedMathClassId)
-        : undefined;
+    const isBilledElsewhere = (studentKey: string) =>
+      otherGradeStudents.scope === ledgerScope && otherGradeStudents.byId.has(studentKey);
     return buildAttendedBillingRows({
       snapshot: attendanceSnapshot,
       config,
-      scopedLedgerRows: classScopedRows,
+      scopedLedgerRows: classScopedRows.filter((r) => !isBilledElsewhere(r.studentKey)),
       profilesMap,
       serverPhoneMap,
       noteOverrides: attendanceNoteOverrides,
       includeMakeup: attendanceIncludeMakeup,
       includeSupplementary: attendanceIncludeSupplementary,
       includeOldDebt: attendanceIncludeOldDebt,
-      scopedRosterStudentIds: scopedRoster?.studentIds ?? null,
-      scopedRosterNormNames: scopedRoster?.normNames ?? null,
-      excludeRootStudents: isSelectedSupplementaryClass,
-      isNonMathFilter: selectedMathClassId === '__non_math__',
-      allMathRosterIds: rosterLookup.allRoot.studentIds,
-      allMathRosterNames: rosterLookup.allRoot.normNames,
+      isStudentInScope: isInSelectedClassList,
       stoppedInfoByStudent,
       admissionDateByStudent,
       manuallyEditedJoinKeys,
@@ -1173,9 +1221,9 @@ export function AccountingView({
     });
   }, [
     attendanceSnapshot,
-    selectedMathClassId,
-    isSelectedSupplementaryClass,
-    rosterLookup,
+    isInSelectedClassList,
+    otherGradeStudents,
+    ledgerScope,
     config,
     classScopedRows,
     profilesMap,
@@ -1518,7 +1566,12 @@ export function AccountingView({
       const enrolledStudentClassSessions = new Map<string, Partial<Record<AccountingSubjectKey, number>>>();
       const enrolledNameFallback = new Map<string, string>();
       const enrolledAnyGradeStudentIds = new Set<string>();
-      const syncedClassRosters: Record<string, { studentIds: string[]; normNames: string[] }> = {};
+      const syncedClassRosters: Record<string, ClassRoster> = {};
+      const gradeStays = new Map<string, Array<{ stay: TuitionClassStay; isMember: boolean }>>();
+      // Catch-up stays already counted below (by enrollment id and by start date), and those that ended
+      const countedCatchupStays = new Set<string>();
+      const leftCatchupStays: Array<{ studentKey: string; clsKey: string; className: string }> = [];
+      const catchupWithoutTimetable: string[] = [];
       const syncedClassStartByClass: Record<string, Record<string, string>> = {};
 
       // Stay already counted per student + class, used to add earlier stays in the same class
@@ -1669,6 +1722,8 @@ export function AccountingView({
 
           const classRosterIds = new Set<string>();
           const classRosterNames = new Set<string>();
+          const classCurrentIds = new Set<string>();
+          const classMemberIds = new Set<string>();
           const classStartDates: Record<string, string> = {};
           const handledInCurrentEnrollments = new Set<string>();
 
@@ -1679,6 +1734,9 @@ export function AccountingView({
             handledInCurrentEnrollments.add(studentKey);
             enrolledAnyGradeStudentIds.add(studentKey);
             classRosterIds.add(studentKey);
+            classMemberIds.add(studentKey);
+            const endIso = parseJoinDateToIso(enr.endedOn);
+            if (!endIso || endIso > to) classCurrentIds.add(studentKey);
 
             const startIso = parseJoinDateToIso(enr.startsOn);
             if (startIso) {
@@ -1708,6 +1766,16 @@ export function AccountingView({
               const schedulesForStudent = isCatchupClass
                 ? (enrIdKey ? catchupSchedulesByEnrollmentId.get(enrIdKey) ?? [] : [])
                 : classSchedules;
+              if (isCatchupClass) {
+                if (enrIdKey) countedCatchupStays.add(`enrollment|${enrIdKey}`);
+                countedCatchupStays.add(`${studentKey}|${clsKey}|${startIso}`);
+                if (
+                  schedulesForStudent.length === 0 &&
+                  !failedSubjectsByStudent.get(studentKey)?.has(subjectKey)
+                ) {
+                  catchupWithoutTimetable.push(`${name || studentKey} (${cls.name})`);
+                }
+              }
 
               const studentSessions = countSessionsForEnrollmentInMonth({
                 schedules: schedulesForStudent,
@@ -1752,6 +1820,7 @@ export function AccountingView({
               }
 
               classRosterIds.add(studentKey);
+              if (attJoinIso) classMemberIds.add(studentKey);
               const name = (st.fullName || '').trim();
               if (name) {
                 classRosterNames.add(normalizeNameKey(name));
@@ -1795,6 +1864,8 @@ export function AccountingView({
                     });
                 if (!isCatchupClass) {
                   recordCountedStay(studentKey, clsKey, cls.name, subjectKey, attJoinIso, null);
+                } else if (attJoinIso) {
+                  leftCatchupStays.push({ studentKey, clsKey, className: cls.name });
                 }
 
                 const perSub = enrolledStudentClassSessions.get(studentKey) ?? {};
@@ -1804,9 +1875,26 @@ export function AccountingView({
             }
           }
 
+          const nameById: Record<string, string> = {};
+          for (const id of classRosterIds) {
+            const name = enrolledNameFallback.get(id);
+            if (name) nameById[id] = normalizeNameKey(name);
+            gradeStays.set(id, [
+              ...(gradeStays.get(id) ?? []),
+              {
+                stay: buildTuitionClassStay(cls, subjectsById, {
+                  isCurrent: classCurrentIds.has(id),
+                  startsOn: classStartDates[id],
+                }),
+                isMember: classMemberIds.has(id),
+              },
+            ]);
+          }
           syncedClassRosters[clsKey] = {
             studentIds: Array.from(classRosterIds),
             normNames: Array.from(classRosterNames),
+            currentIds: Array.from(classCurrentIds),
+            nameById,
           };
           if (Object.keys(classStartDates).length > 0) {
             syncedClassStartByClass[clsKey] = classStartDates;
@@ -1919,6 +2007,8 @@ export function AccountingView({
 
           const cKey = toIdKey(item.classId ?? ('id' in item ? item.id : undefined));
           const cls = cKey ? classById.get(cKey) : undefined;
+          // Classes of other grades are added once, from the enrollment history, further below
+          if (cls && normalizeGradeLevel(cls.gradeLevel) !== targetGrade) continue;
           const subKey = resolveSubjectToSlot(
             {
               subjectId: item.subjectId ?? cls?.subjectId,
@@ -1977,16 +2067,51 @@ export function AccountingView({
         ...enrolledStudentSubjects.keys(),
       ]);
 
+      // Rows already in this ledger are checked too: their student may now belong to another grade
+      const candidateStudentIds = new Set(allTargetStudentIds);
+      const branchStudentById = new Map<string, ServerStudentRecord>();
+      for (const st of allStudents) {
+        const idKey = toIdKey(st.id);
+        if (idKey) branchStudentById.set(idKey, st);
+      }
+      for (const r of rows) {
+        if (branchStudentById.has(r.studentKey)) candidateStudentIds.add(r.studentKey);
+      }
+
       // Read admission dates and enrollment history (`GET /api/students/:id`) of all target students.
       // Always refreshed so corrections made on Việt Bắc are picked up.
-      const {
-        admissionByStudent: syncedAdmissionByStudent,
+      const [
+        {
+          admissionByStudent: syncedAdmissionByStudent,
+          historyByStudent,
+          gradeByStudent = new Map<string, string>(),
+          failedIds: failedHistoryIds = [],
+        },
+        otherGradeAttendance,
+      ] = await Promise.all([
+        loadStudentAdmissionDetails(selectedBranchId, Array.from(candidateStudentIds), {
+          refresh: true,
+        }),
+        loadOtherGradeAttendance(
+          selectedBranchId,
+          allClasses.filter((cls) => normalizeGradeLevel(cls.gradeLevel) !== targetGrade),
+          yearMonth,
+        ),
+      ]);
+
+      const { awayById, otherGradeClassIdsByStudent } = resolveTuitionPlacements({
+        studentIds: candidateStudentIds,
+        gradeStays,
+        otherGradeResults: otherGradeAttendance.results,
+        classById,
+        subjectsById,
         historyByStudent,
-        gradeByStudent = new Map<string, string>(),
-        failedIds: failedHistoryIds = [],
-      } = await loadStudentAdmissionDetails(selectedBranchId, Array.from(allTargetStudentIds), {
-        refresh: true,
+        gradeByStudent,
+        targetGrade,
+        monthFrom: from,
+        monthTo: to,
       });
+      setOtherGradeStudents({ scope: ledgerScope, byId: awayById });
 
       // Students whose counted stay starts after the 1st may have an earlier stay in the same class
       const midMonthStays = Array.from(countedStays.values()).filter((s) => s.startIso > from);
@@ -1997,6 +2122,7 @@ export function AccountingView({
       const historyUnavailable: string[] = [];
 
       for (const stay of midMonthStays) {
+        if (awayById.has(stay.studentKey)) continue;
         const { sessions: earlierSessions, stays: earlierStays } = countEarlierStaySessionsInMonth({
           classId: stay.clsKey,
           joins: failedHistorySet.has(stay.studentKey)
@@ -2027,15 +2153,57 @@ export function AccountingView({
         }
       }
 
-      // Add stays in classes closed since then. They are billed once, in the student's own grade.
+      // Add stays the class-by-class step above cannot count: classes closed since then, classes of
+      // another grade, and catch-up classes already left. Each student is billed in one ledger only.
       const activeClassIds = new Set(classById.keys());
+      type ExtraStayKind = 'closed' | 'other_grade' | 'left_catchup';
       const closedStays = new Map<
         string,
-        { cls: ServerClass; subjectKey: AccountingSubjectKey | null; studentKeys: Set<string> }
+        {
+          cls: ServerClass;
+          kind: ExtraStayKind;
+          subjectKey: AccountingSubjectKey | null;
+          studentKeys: Set<string>;
+        }
       >();
+      const isUncountedCatchupStay = (studentKey: string, stay: StudentClassJoinInfo) =>
+        !(
+          (stay.enrollmentId && countedCatchupStays.has(`enrollment|${stay.enrollmentId}`)) ||
+          countedCatchupStays.has(`${studentKey}|${stay.classId}|${stay.startsOn}`)
+        );
       for (const studentKey of allTargetStudentIds) {
-        if (failedHistorySet.has(studentKey)) continue;
-        if ((gradeByStudent.get(studentKey) || targetGrade) !== targetGrade) continue;
+        if (awayById.has(studentKey)) continue;
+        const otherGradeIds = otherGradeClassIdsByStudent.get(studentKey);
+        if (failedHistorySet.has(studentKey)) {
+          if (otherGradeIds) {
+            historyUnavailable.push(
+              describeStudent(
+                studentKey,
+                Array.from(otherGradeIds, (id) => classById.get(id)?.name ?? id).join(', '),
+              ),
+            );
+          }
+          continue;
+        }
+        for (const stay of listStaysInMonth(historyByStudent[studentKey]?.allJoins, from, to)) {
+          const cls = classById.get(stay.classId!);
+          if (!cls) continue;
+          const isOtherGrade = Boolean(otherGradeIds?.has(stay.classId!));
+          const isLeftCatchup =
+            !isOtherGrade &&
+            String(cls.type ?? '').toUpperCase() === 'CATCHUP' &&
+            !failedClassIds.has(stay.classId!) &&
+            isUncountedCatchupStay(studentKey, stay);
+          if (!isOtherGrade && !isLeftCatchup) continue;
+          const entry = closedStays.get(stay.classId!) ?? {
+            cls,
+            kind: isOtherGrade ? ('other_grade' as const) : ('left_catchup' as const),
+            subjectKey: resolveClassSubject(cls),
+            studentKeys: new Set<string>(),
+          };
+          entry.studentKeys.add(studentKey);
+          closedStays.set(stay.classId!, entry);
+        }
         for (const stay of listClosedClassStays(
           historyByStudent[studentKey]?.allJoins,
           activeClassIds,
@@ -2050,6 +2218,7 @@ export function AccountingView({
           };
           const entry = closedStays.get(stay.classId!) ?? {
             cls,
+            kind: 'closed' as const,
             subjectKey: resolveClassSubject(cls),
             studentKeys: new Set<string>(),
           };
@@ -2059,7 +2228,18 @@ export function AccountingView({
       }
 
       const closedClassAdded: string[] = [];
+      const otherGradeAdded: string[] = [];
+      const otherGradesTouched = new Set<string>();
       const closedClassUnavailable: string[] = [];
+      for (const left of leftCatchupStays) {
+        if (awayById.has(left.studentKey)) continue;
+        const known = listStaysInMonth(historyByStudent[left.studentKey]?.allJoins, from, to).some(
+          (stay) => stay.classId === left.clsKey,
+        );
+        if (!known || failedHistorySet.has(left.studentKey)) {
+          closedClassUnavailable.push(describeStudent(left.studentKey, left.className));
+        }
+      }
       let closedCalendarFailed = false;
       const billableClosed = Array.from(closedStays.values()).filter((c) => c.subjectKey !== null);
       if (billableClosed.length > 0) {
@@ -2067,7 +2247,11 @@ export function AccountingView({
         const [closedCalRes, closedNotTaughtRes, ...closedSchedRes] = await Promise.allSettled([
           fetchMonthlyCalendar(selectedBranchId, from, to, closedIds, 'detail'),
           fetchNotTaughtSessions(selectedBranchId, from, to, closedIds),
-          ...closedIds.map((id) => fetchClassSchedules(selectedBranchId, id)),
+          ...billableClosed.map(({ cls }) =>
+            String(cls.type ?? '').toUpperCase() === 'CATCHUP'
+              ? Promise.resolve([])
+              : fetchClassSchedules(selectedBranchId, cls.id),
+          ),
         ] as const);
         for (const res of [closedCalRes, closedNotTaughtRes, ...closedSchedRes]) {
           if (
@@ -2089,9 +2273,95 @@ export function AccountingView({
           monthTo: to,
         });
 
-        billableClosed.forEach(({ cls, subjectKey, studentKeys }, idx) => {
+        // Catch-up classes have no class timetable: read the personal one of each enrollment
+        const personalSchedules = new Map<string, ServerClassSchedule[] | null>();
+        const listCatchupStays = (studentKey: string, clsKey: string) =>
+          listStaysInMonth(historyByStudent[studentKey]?.allJoins, from, to).filter(
+            (stay) => stay.classId === clsKey && isUncountedCatchupStay(studentKey, stay),
+          );
+        await Promise.all(
+          billableClosed
+            .filter(({ cls }) => String(cls.type ?? '').toUpperCase() === 'CATCHUP')
+            .flatMap(({ cls, studentKeys }) =>
+              Array.from(studentKeys).flatMap((key) => listCatchupStays(key, String(cls.id))),
+            )
+            .map(async ({ enrollmentId }) => {
+              if (!enrollmentId) return;
+              try {
+                personalSchedules.set(
+                  enrollmentId,
+                  await fetchEnrollmentCatchupSchedules(selectedBranchId, enrollmentId),
+                );
+              } catch (err) {
+                if (err instanceof ApiError && err.status === 401) throw err;
+                personalSchedules.set(enrollmentId, null);
+              }
+            }),
+        );
+
+        const addExtraSessions = (
+          studentKey: string,
+          cls: ServerClass,
+          kind: ExtraStayKind,
+          subjectKey: AccountingSubjectKey,
+          sessions: number,
+        ) => {
+          if (sessions === 0) return;
+          const perSub = enrolledStudentClassSessions.get(studentKey) ?? {};
+          perSub[subjectKey] = (perSub[subjectKey] ?? 0) + sessions;
+          enrolledStudentClassSessions.set(studentKey, perSub);
+          const text = `${describeStudent(studentKey, cls.name)} ${sessions} buổi`;
+          if (kind === 'closed') closedClassAdded.push(text);
+          if (kind === 'other_grade') {
+            otherGradeAdded.push(text);
+            const grade = normalizeGradeLevel(cls.gradeLevel);
+            if (grade) otherGradesTouched.add(grade);
+          }
+        };
+
+        billableClosed.forEach(({ cls, kind, subjectKey, studentKeys }, idx) => {
           if (!subjectKey) return;
           const clsKey = String(cls.id);
+          if (String(cls.type ?? '').toUpperCase() === 'CATCHUP') {
+            for (const studentKey of studentKeys) {
+              for (const stay of listCatchupStays(studentKey, clsKey)) {
+                const schedules = stay.enrollmentId
+                  ? personalSchedules.get(stay.enrollmentId)
+                  : undefined;
+                if (schedules === null) {
+                  failedClassNames.add(cls.name);
+                  markStudentSubjectFailed(studentKey, subjectKey);
+                  continue;
+                }
+                if (!schedules?.length) {
+                  closedClassUnavailable.push(describeStudent(studentKey, cls.name));
+                  continue;
+                }
+                addExtraSessions(
+                  studentKey,
+                  cls,
+                  kind,
+                  subjectKey,
+                  countSessionsForEnrollmentInMonth({
+                    schedules,
+                    yearMonth,
+                    enrollment: {
+                      startsOn: stay.startsOn,
+                      endedOn:
+                        resolveClassExitEffectiveEndDate({
+                          endedOn: stay.endedOn,
+                          reason: stay.endReason,
+                        }) || null,
+                      mathParts: stay.mathParts,
+                    },
+                    excludedKeys: closedCal.excludedByClass.get(clsKey) ?? null,
+                    movedInDates: closedCal.movedInDatesByClass.get(clsKey) ?? null,
+                  }),
+                );
+              }
+            }
+            return;
+          }
           const schedRes = closedSchedRes[idx];
           if (schedRes.status === 'rejected') {
             // 400/403/404 never succeed on retry (e.g. a class of another branch): only warn.
@@ -2108,7 +2378,7 @@ export function AccountingView({
           }
           const calendarSessions = closedCal.calendarMainSessionsByClass.get(clsKey) ?? null;
           if (schedRes.value.length === 0 && !calendarSessions?.length) {
-            noTimetableClassNames.add(`${cls.name} (đã đóng)`);
+            noTimetableClassNames.add(kind === 'closed' ? `${cls.name} (đã đóng)` : cls.name);
           }
           for (const studentKey of studentKeys) {
             const { sessions } = countEarlierStaySessionsInMonth({
@@ -2120,17 +2390,53 @@ export function AccountingView({
               excludedKeys: closedCal.excludedByClass.get(clsKey) ?? null,
               movedInDates: closedCal.movedInDatesByClass.get(clsKey) ?? null,
               fallbackCalendarSessions: calendarSessions,
+              includeOpenStays: kind === 'other_grade',
             });
-            if (sessions === 0) continue;
-            const perSub = enrolledStudentClassSessions.get(studentKey) ?? {};
-            perSub[subjectKey] = (perSub[subjectKey] ?? 0) + sessions;
-            enrolledStudentClassSessions.set(studentKey, perSub);
-            closedClassAdded.push(`${describeStudent(studentKey, cls.name)} ${sessions} buổi`);
+            addExtraSessions(studentKey, cls, kind, subjectKey, sessions);
           }
         });
       }
 
+      // A row without a server id (Excel import, added by hand) may be adopted by the student of the
+      // same name; a row of another server student never is.
+      const replacedRowKeys: string[] = [];
+      const takeRowByName = (normName: string): AccountingLedgerRow | undefined => {
+        const row = existingByNormName.get(normName);
+        if (!row || branchStudentById.has(row.studentKey) || candidateStudentIds.has(row.studentKey)) {
+          return undefined;
+        }
+        existingByNormName.delete(normName);
+        replacedRowKeys.push(row.studentKey);
+        return row;
+      };
+
+      // Students billed in another grade's ledger leave this one
+      const movedToOtherGrade: string[] = [];
+      const movedRowsWithMoney: string[] = [];
+      for (const [studentKey, home] of awayById) {
+        const fullName = (
+          branchStudentById.get(studentKey)?.fullName ||
+          enrolledNameFallback.get(studentKey) ||
+          existingByKey.get(studentKey)?.fullName ||
+          ''
+        ).trim();
+        const row = existingByKey.get(studentKey) ?? takeRowByName(normalizeNameKey(fullName));
+        const label = `${fullName || studentKey} (${home.className}, khối ${home.gradeLevel})`;
+        movedToOtherGrade.push(label);
+        if (!row) continue;
+        mergedByKey.delete(row.studentKey);
+        if (row.studentKey === studentKey) replacedRowKeys.push(studentKey);
+        const debt =
+          row.mathOldDebt + row.chemistryOldDebt + row.physicsOldDebt + row.englishOldDebt;
+        const money = [
+          debt !== 0 ? `nợ cũ ${formatNumberDisplay(debt)}` : '',
+          row.paidDate.trim() ? `đã thu ngày ${row.paidDate.trim()}` : '',
+        ].filter(Boolean);
+        if (money.length > 0) movedRowsWithMoney.push(`${label}: ${money.join(', ')}`);
+      }
+
       for (const studentKey of allTargetStudentIds) {
+        if (awayById.has(studentKey)) continue;
         const st = serverStudentsById.get(studentKey);
         const fullName = (st?.fullName || enrolledNameFallback.get(studentKey) || '').trim();
         if (!fullName) continue;
@@ -2138,7 +2444,7 @@ export function AccountingView({
         const key = studentKey;
         const normName = normalizeNameKey(fullName);
 
-        const existingRow = existingByKey.get(key) ?? existingByNormName.get(normName);
+        const existingRow = existingByKey.get(key) ?? takeRowByName(normName);
         const savedProfile = profilesMap.get(key) ?? profileByNormName.get(normName);
 
         if (existingRow && existingRow.studentKey !== key) {
@@ -2282,9 +2588,13 @@ export function AccountingView({
 
       const finalRows = sortLedgerRowsByName(Array.from(mergedByKey.values()));
       setRows(finalRows);
-      setHasUnsavedChanges(finalRows.length > 0);
+      const finalKeys = new Set(finalRows.map((r) => r.studentKey));
+      setRemovedKeys((prev) =>
+        Array.from(new Set([...prev, ...replacedRowKeys])).filter((key) => !finalKeys.has(key)),
+      );
+      setHasUnsavedChanges(finalRows.length > 0 || replacedRowKeys.length > 0);
       setSyncSummary({
-        studentsFromServer: allTargetStudentIds.size,
+        studentsFromServer: allTargetStudentIds.size - movedToOtherGrade.length,
         classesMatched: gradeClasses.length,
         usedTuitionNotices: noticeStudentKeys.size > 0,
         usedServerDebts: debtByStudent.size > 0 || noticePreviousBalanceByStudent.size > 0,
@@ -2331,6 +2641,21 @@ export function AccountingView({
           `Không xem được TKB lớp cũ nên chưa tính các buổi ở đó: ${summarizeNames(closedClassUnavailable)}.`,
         );
       }
+      if (catchupWithoutTimetable.length > 0) {
+        syncWarnings.push(
+          `Chưa có lịch học riêng ở lớp đuổi nên số buổi dự kiến ở đó là 0: ${summarizeNames(catchupWithoutTimetable)}.`,
+        );
+      }
+      if (movedRowsWithMoney.length > 0) {
+        syncWarnings.push(
+          `Các em được chuyển sang sổ khối khác đang có tiền ghi trong sổ này, hãy chép sang trước khi lưu: ${movedRowsWithMoney.join('; ')}.`,
+        );
+      }
+      if (otherGradeAttendance.failedNames.length > 0) {
+        syncWarnings.push(
+          `Không tải được điểm danh lớp khối khác nên có thể sót em học hai khối: ${summarizeNames(otherGradeAttendance.failedNames)}.`,
+        );
+      }
       const unmappedWarning = describeUnmappedClasses(
         [
           ...allGradeClasses.filter((cls) => resolveClassSubject(cls) === null),
@@ -2341,6 +2666,22 @@ export function AccountingView({
         subjectsById,
       );
       if (unmappedWarning) syncWarnings.push(unmappedWarning);
+
+      // Students in several classes of one subject, now listed in a single class
+      const mergedParallel: string[] = [];
+      for (const [studentKey, entries] of gradeStays) {
+        if (awayById.has(studentKey) || entries.length < 2) continue;
+        const home = pickTuitionHomeStay(entries.map((e) => e.stay))!;
+        const homeClass = classById.get(home.classId);
+        const others = entries.filter(({ stay }) => {
+          const cls = classById.get(stay.classId);
+          return stay.classId !== home.classId && homeClass && cls && isSameSubjectClass(cls, homeClass);
+        });
+        if (others.length === 0) continue;
+        mergedParallel.push(
+          `${enrolledNameFallback.get(studentKey) || studentKey} (${others.map((o) => o.stay.className).join(', ')} → ${home.className})`,
+        );
+      }
 
       const slotNamesSummary = SLOT_KEYS.map((k) => effectiveSlots[k].label).join(', ');
       if (allTargetStudentIds.size === 0) {
@@ -2361,6 +2702,18 @@ export function AccountingView({
           }${
             closedClassAdded.length > 0
               ? ` Đã cộng buổi ở lớp cũ đã đóng: ${summarizeNames(closedClassAdded)}.`
+              : ''
+          }${
+            mergedParallel.length > 0
+              ? ` Học nhiều lớp cùng môn, đã gộp về một lớp: ${summarizeNames(mergedParallel)}.`
+              : ''
+          }${
+            otherGradeAdded.length > 0
+              ? ` Đã cộng buổi ở lớp khối khác: ${summarizeNames(otherGradeAdded)}. Hãy lấy lại và lưu cả sổ khối ${Array.from(otherGradesTouched).join(', ')} để các em không còn ở đó.`
+              : ''
+          }${
+            movedToOtherGrade.length > 0
+              ? ` Tính ở sổ khối khác, không nằm trong sổ này: ${summarizeNames(movedToOtherGrade)}.`
               : ''
           }`,
         );
@@ -2410,8 +2763,13 @@ export function AccountingView({
 
       let carriedDebtCount = 0;
       let addedStudentsCount = 0;
+      const billedElsewhere: string[] = [];
 
       for (const prev of prevEntries) {
+        if (otherGradeStudents.scope === ledgerScope && otherGradeStudents.byId.has(prev.studentKey)) {
+          billedElsewhere.push(prev.fullName);
+          continue;
+        }
         const unpaid = !prev.paidDate.trim();
         const match = existingByKey.get(prev.studentKey) ?? existingByNorm.get(normalizeNameKey(prev.fullName));
         const target = match
@@ -2447,8 +2805,13 @@ export function AccountingView({
       setRows(sortLedgerRowsByName(Array.from(nextMap.values())));
       setHasUnsavedChanges(true);
       setStatusMessage(
-        `Đã tái sử dụng ${prevEntries.length} học sinh từ ${formatMonthHeading(prevMonth)} (thêm mới ${addedStudentsCount} HS, chuyển nợ cũ ${carriedDebtCount} HS chưa thu).`,
+        `Đã tái sử dụng ${prevEntries.length - billedElsewhere.length} học sinh từ ${formatMonthHeading(prevMonth)} (thêm mới ${addedStudentsCount} HS, chuyển nợ cũ ${carriedDebtCount} HS chưa thu).`,
       );
+      if (billedElsewhere.length > 0) {
+        setErrorMessage(
+          `Không đưa vào sổ này vì tháng này tính ở khối khác, hãy kiểm tra nợ cũ của: ${billedElsewhere.join(', ')}.`,
+        );
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Không thể tải dữ liệu tháng trước từ Firebase.',
@@ -2760,8 +3123,15 @@ export function AccountingView({
       }> = [];
       const unavailableClassNames: string[] = [];
 
-      await Promise.all(
-        mappedClasses.map(async ({ cls, classId, subjectKey }) => {
+      const enrollmentsByClass = new Map<string, ServerClassEnrollment[]>();
+      const rosterUnavailable: string[] = [];
+      const [otherGradeAttendance] = await Promise.all([
+        loadOtherGradeAttendance(
+          selectedBranchId,
+          activeClasses.filter((cls) => normalizeGradeLevel(cls.gradeLevel) !== targetGrade),
+          yearMonth,
+        ),
+        ...mappedClasses.map(async ({ cls, classId, subjectKey }) => {
           const data = await fetchClassMonthlyAttendance(selectedBranchId, cls.id, yearMonth);
           if (data) {
             classResults.push({ classId, subjectKey, data });
@@ -2769,7 +3139,18 @@ export function AccountingView({
             unavailableClassNames.push(cls.name);
           }
         }),
-      );
+        ...classesToUse.map(async (cls) => {
+          try {
+            enrollmentsByClass.set(
+              toIdKey(cls.id) ?? '',
+              await fetchClassEnrollments(selectedBranchId, cls.id, 'current'),
+            );
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) throw err;
+            rosterUnavailable.push(cls.name);
+          }
+        }),
+      ]);
 
       // Keep class rosters, class-start fallbacks & exit metadata in sync with fetched monthly attendance
       const { from: monthFrom, to: monthTo } = getMonthDateBounds(yearMonth);
@@ -2784,12 +3165,47 @@ export function AccountingView({
           if (stId) attendedStudentIds.add(stId);
         }
       }
+
+      // Classes of this grade per student: enrolled, or only attended
+      const gradeStays = new Map<string, Array<{ stay: TuitionClassStay; isMember: boolean }>>();
+      const addGradeStay = (
+        stId: string,
+        cls: ServerClass,
+        stay: { isCurrent: boolean; startsOn: string },
+        isMember: boolean,
+      ) => {
+        gradeStays.set(stId, [
+          ...(gradeStays.get(stId) ?? []),
+          { stay: buildTuitionClassStay(cls, subjectsMap, stay), isMember },
+        ]);
+      };
+      for (const cls of classesToUse) {
+        const clsKey = toIdKey(cls.id) ?? '';
+        for (const enr of enrollmentsByClass.get(clsKey) ?? []) {
+          const stId = toIdKey(enr?.studentId ?? enr?.student?.id);
+          const startsOn = parseJoinDateToIso(enr?.startsOn);
+          const endedOn = parseJoinDateToIso(enr?.endedOn);
+          if (!stId || startsOn > monthTo || (endedOn && endedOn < monthFrom)) continue;
+          attendedStudentIds.add(stId);
+          addGradeStay(stId, cls, { isCurrent: !endedOn || endedOn > monthTo, startsOn }, true);
+        }
+        const data = classResults.find((item) => item.classId === clsKey)?.data;
+        for (const st of data?.students ?? []) {
+          const stId = toIdKey(st?.studentId);
+          if (!stId || !isMonthlyAttendanceStudentInMonth(st, data!.sessions, monthFrom, monthTo)) {
+            continue;
+          }
+          const startsOn = parseJoinDateToIso(st.classJoin?.startsOn);
+          addGradeStay(stId, cls, { isCurrent: false, startsOn }, Boolean(startsOn));
+        }
+      }
       setMathClassRosters((prev) => {
         const next = { ...prev };
         for (const item of classResults) {
           const cur = next[item.classId];
           const idSet = new Set<string>(cur?.studentIds ?? []);
           const nameSet = new Set<string>(cur?.normNames ?? []);
+          const nameById: Record<string, string> = { ...cur?.nameById };
           const classStarts: Record<string, string> = {};
           for (const st of item.data.students || []) {
             if (!st || !isMonthlyAttendanceStudentInMonth(st, item.data.sessions, monthFrom, monthTo)) {
@@ -2804,9 +3220,14 @@ export function AccountingView({
               }
             }
             const nm = (st.fullName || '').trim();
-            if (nm) nameSet.add(normalizeNameKey(nm));
+            if (nm) {
+              nameSet.add(normalizeNameKey(nm));
+              if (stId) nameById[stId] = normalizeNameKey(nm);
+            }
           }
           next[item.classId] = {
+            ...cur,
+            nameById,
             studentIds: Array.from(idSet),
             normNames: Array.from(nameSet),
           };
@@ -2828,11 +3249,24 @@ export function AccountingView({
       } = await loadStudentAdmissionDetails(selectedBranchId, Array.from(attendedStudentIds), {
         refresh: true,
       });
-      const activeClassIds = new Set(activeClasses.map((c) => toIdKey(c.id) ?? ''));
+      const activeClassById = new Map(activeClasses.map((c) => [toIdKey(c.id) ?? '', c]));
+      const activeClassIds = new Set(activeClassById.keys());
+      const { awayById, otherGradeClassIdsByStudent } = resolveTuitionPlacements({
+        studentIds: attendedStudentIds,
+        gradeStays,
+        otherGradeResults: otherGradeAttendance.results,
+        classById: activeClassById,
+        subjectsById: subjectsMap,
+        historyByStudent,
+        gradeByStudent,
+        targetGrade,
+        monthFrom,
+        monthTo,
+      });
+      setOtherGradeStudents({ scope: ledgerScope, byId: awayById });
       const closedClasses = new Map<string, { cls: ServerClass; studentIds: Set<string> }>();
       for (const stId of attendedStudentIds) {
-        if (failedHistoryIds.includes(stId)) continue;
-        if ((gradeByStudent.get(stId) || targetGrade) !== targetGrade) continue;
+        if (failedHistoryIds.includes(stId) || awayById.has(stId)) continue;
         for (const stay of listClosedClassStays(
           historyByStudent[stId]?.allJoins,
           activeClassIds,
@@ -2853,7 +3287,49 @@ export function AccountingView({
         }
       }
       const unmappedClosedClasses: ServerClass[] = [];
-      const allResults = [...classResults];
+      // Students billed in another grade's ledger are left out here and counted there
+      const allResults = classResults.map((item) => ({
+        ...item,
+        data: {
+          ...item.data,
+          students: item.data.students.filter((st) => !awayById.has(toIdKey(st?.studentId) ?? '')),
+        },
+      }));
+      // ...and sessions attended in another grade's class are added to the students billed here
+      const unmappedOtherGradeClasses: ServerClass[] = [];
+      for (const { cls, data } of otherGradeAttendance.results) {
+        const classId = toIdKey(cls.id) ?? '';
+        const students = data.students.filter((st) =>
+          otherGradeClassIdsByStudent.get(toIdKey(st?.studentId) ?? '')?.has(classId),
+        );
+        if (students.length === 0) continue;
+        const subjectKey = resolveSubjectToSlot(
+          {
+            subjectId: cls.subjectId,
+            subjectName: cls.subjectName,
+            subjectCode: cls.subjectCode,
+            className: cls.name,
+          },
+          effectiveSlots,
+          subjectsMap,
+          { fallbackToPrimarySlot: true },
+        );
+        if (!subjectKey) {
+          unmappedOtherGradeClasses.push(cls);
+          continue;
+        }
+        const markedSessionIds = new Set(
+          students.flatMap((st) => (st.attendances ?? []).map((m) => toIdKey(m?.sessionId))),
+        );
+        allResults.push({
+          classId,
+          subjectKey,
+          data: {
+            sessions: data.sessions.filter((sess) => markedSessionIds.has(toIdKey(sess?.id))),
+            students: students.map((st) => ({ ...st, classJoin: null, classExit: null })),
+          },
+        });
+      }
       await Promise.all(
         Array.from(closedClasses, async ([classId, { cls, studentIds }]) => {
           const subjectKey = resolveSubjectToSlot(
@@ -2908,7 +3384,19 @@ export function AccountingView({
 
       const totalStudentsFound = Object.keys(snapshotPreview.byStudentId).length;
       setStatusMessage(
-        `Đã tổng hợp điểm danh và tính học phí đến ${formatDisplayDate(cutoff)} từ ${allResults.length} lớp (${snapshotPreview.sessionsCounted} buổi, ${totalStudentsFound} học sinh).`,
+        `Đã tổng hợp điểm danh và tính học phí đến ${formatDisplayDate(cutoff)} từ ${allResults.length} lớp (${snapshotPreview.sessionsCounted} buổi, ${totalStudentsFound} học sinh).${
+          awayById.size > 0
+            ? ` Tính ở sổ khối khác: ${summarizeNames(
+                Array.from(awayById, ([stId, home]) => {
+                  const name = otherGradeAttendance.results
+                    .concat(classResults.map((c) => ({ cls: activeClassById.get(c.classId)!, data: c.data })))
+                    .flatMap((c) => c.data.students)
+                    .find((st) => toIdKey(st?.studentId) === stId)?.fullName;
+                  return `${name || stId} (${home.className}, khối ${home.gradeLevel})`;
+                }),
+              )}.`
+            : ''
+        }`,
       );
 
       const mappedClassIds = new Set(mappedClasses.map((m) => m.classId));
@@ -2920,9 +3408,13 @@ export function AccountingView({
           [
             ...classesToUse.filter((cls) => !mappedClassIds.has(toIdKey(cls.id) ?? '')),
             ...unmappedClosedClasses,
+            ...unmappedOtherGradeClasses,
           ],
           subjectsMap,
         ),
+        rosterUnavailable.length > 0 || otherGradeAttendance.failedNames.length > 0
+          ? `Không tải được danh sách một số lớp nên có thể sót em học nhiều lớp: ${summarizeNames([...rosterUnavailable, ...otherGradeAttendance.failedNames])}.`
+          : '',
       ].filter(Boolean);
       if (attendedWarnings.length > 0) setErrorMessage(attendedWarnings.join(' '));
     } catch (err) {
@@ -2942,11 +3434,11 @@ export function AccountingView({
     selectedGradeClasses,
     branchSubjects,
     branchActiveClasses,
-    fetchActiveBranchClasses,
     subjectSlots,
     hasSavedLayout,
     layoutDirty,
     yearMonth,
+    ledgerScope,
     attendanceCutoffDate,
     loadStudentAdmissionDetails,
   ]);
@@ -3039,6 +3531,7 @@ export function AccountingView({
         return {
           ...prev,
           [selectedMathClassId]: {
+            ...cur,
             studentIds: [...cur.studentIds, uniqueKey],
             normNames: cur.normNames,
           },
@@ -3618,6 +4111,24 @@ export function AccountingView({
                         </button>
                       );
                     })}
+                  </div>
+                )}
+
+                {parallelStudentNotes.mergedIn.length > 0 && (
+                  <div className="text-[11px] text-slate-600 leading-snug">
+                    <span className="font-medium text-slate-700">
+                      Đã gộp buổi từ lớp khác cùng môn ({parallelStudentNotes.mergedIn.length}):
+                    </span>{' '}
+                    {summarizeNames(parallelStudentNotes.mergedIn)}
+                  </div>
+                )}
+                {parallelStudentNotes.billedElsewhere.length > 0 && (
+                  <div className="text-[11px] text-slate-600 leading-snug">
+                    <span className="font-medium text-slate-700">
+                      Có học lớp này nhưng tính học phí ở lớp khác (
+                      {parallelStudentNotes.billedElsewhere.length}):
+                    </span>{' '}
+                    {summarizeNames(parallelStudentNotes.billedElsewhere)}
                   </div>
                 )}
 

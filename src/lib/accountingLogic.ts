@@ -247,6 +247,163 @@ export function isRootAccountingClass(
   return isMathServerClass(cls, subjectsById) || isLifeSkillsServerClass(cls, subjectsById);
 }
 
+/** Catch-up class ("lớp đuổi"): flagged by the server, or named so */
+export function isCatchupServerClass(cls: Pick<ServerClass, 'type' | 'name'>): boolean {
+  return (
+    String(cls.type ?? '').toUpperCase() === 'CATCHUP' ||
+    cls.name.normalize('NFC').toLowerCase().includes('đuổi')
+  );
+}
+
+/** One class a student was in during the month, as seen when choosing where to bill the student */
+export interface TuitionClassStay {
+  classId: string;
+  className: string;
+  gradeLevel: string;
+  isRoot: boolean;
+  isMath: boolean;
+  isCatchup: boolean;
+  /** Still in the class at the end of the month */
+  isCurrent: boolean;
+  startsOn: string;
+}
+
+export function buildTuitionClassStay(
+  cls: ServerClass,
+  subjectsById: Map<string, ServerSubject>,
+  stay: { isCurrent: boolean; startsOn?: string | null },
+): TuitionClassStay {
+  return {
+    classId: toIdKey(cls.id) || '',
+    className: cls.name,
+    gradeLevel: normalizeGradeLevel(cls.gradeLevel),
+    isRoot: isRootAccountingClass(cls, subjectsById),
+    isMath: isMathServerClass(cls, subjectsById),
+    isCatchup: isCatchupServerClass(cls),
+    isCurrent: stay.isCurrent,
+    startsOn: stay.startsOn || '',
+  };
+}
+
+/**
+ * Picks the ONE class a student is billed in, so no student is ever in two ledger lists.
+ * Toán/KNS classes come first (other subjects are merged into them), then the catch-up class
+ * wins over the main class, then the student's own grade, the current class and the latest one.
+ */
+export function pickTuitionHomeStay(
+  stays: TuitionClassStay[],
+  studentGrade?: string | null,
+): TuitionClassStay | null {
+  const flag = (a: boolean, b: boolean) => Number(b) - Number(a);
+  const sorted = [...stays].sort(
+    (a, b) =>
+      flag(a.isRoot, b.isRoot) ||
+      flag(a.isCatchup, b.isCatchup) ||
+      (studentGrade
+        ? flag(a.gradeLevel === studentGrade, b.gradeLevel === studentGrade)
+        : 0) ||
+      flag(a.isMath, b.isMath) ||
+      flag(a.isCurrent, b.isCurrent) ||
+      b.startsOn.localeCompare(a.startsOn) ||
+      a.className.localeCompare(b.className, 'vi', { numeric: true }) ||
+      a.classId.localeCompare(b.classId),
+  );
+  return sorted[0] ?? null;
+}
+
+/** Stays of a student's history that overlap the month */
+export function listStaysInMonth(
+  joins: StudentClassJoinInfo[] | null | undefined,
+  monthFrom: string,
+  monthTo: string,
+): StudentClassJoinInfo[] {
+  return (joins ?? []).filter((j) => {
+    if (!j.classId || j.startsOn > monthTo) return false;
+    if (!j.endedOn) return true;
+    const lastDay = resolveClassExitEffectiveEndDate({ endedOn: j.endedOn, reason: j.endReason });
+    return lastDay >= monthFrom && lastDay >= j.startsOn;
+  });
+}
+
+/**
+ * Decides, for each student, whether they belong to the ledger of `targetGrade`.
+ * A student with classes in several grades belongs only to the grade of their home class.
+ * Classes a student merely attended (no enrollment) never move them to another grade.
+ */
+export function resolveTuitionPlacements(params: {
+  studentIds: Iterable<string>;
+  /** Classes of the target grade per student; `isMember` is false for attendance without enrollment */
+  gradeStays: Map<string, Array<{ stay: TuitionClassStay; isMember: boolean }>>;
+  otherGradeResults: Array<{ cls: ServerClass; data: ServerMonthlyAttendanceResponse }>;
+  classById: Map<string, ServerClass>;
+  subjectsById: Map<string, ServerSubject>;
+  historyByStudent: Record<string, { allJoins: StudentClassJoinInfo[] }>;
+  gradeByStudent: Map<string, string>;
+  targetGrade: string;
+  monthFrom: string;
+  monthTo: string;
+}): {
+  awayById: Map<string, TuitionClassStay>;
+  otherGradeClassIdsByStudent: Map<string, Set<string>>;
+} {
+  const { subjectsById, targetGrade, monthFrom, monthTo } = params;
+  const attendedElsewhere = new Map<string, Array<{ stay: TuitionClassStay; isMember: boolean }>>();
+  for (const { cls, data } of params.otherGradeResults) {
+    for (const st of data.students) {
+      const studentKey = toIdKey(st?.studentId);
+      if (!studentKey || !isMonthlyAttendanceStudentInMonth(st, data.sessions, monthFrom, monthTo)) {
+        continue;
+      }
+      const joinIso = parseJoinDateToIso(st.classJoin?.startsOn);
+      const list = attendedElsewhere.get(studentKey) ?? [];
+      list.push({
+        stay: buildTuitionClassStay(cls, subjectsById, {
+          isCurrent: Boolean(joinIso) && !st.classExit?.endedOn,
+          startsOn: joinIso,
+        }),
+        isMember: Boolean(joinIso),
+      });
+      attendedElsewhere.set(studentKey, list);
+    }
+  }
+
+  const awayById = new Map<string, TuitionClassStay>();
+  const otherGradeClassIdsByStudent = new Map<string, Set<string>>();
+  for (const studentKey of params.studentIds) {
+    const all = [
+      ...(params.gradeStays.get(studentKey) ?? []),
+      ...(attendedElsewhere.get(studentKey) ?? []),
+    ];
+    const joins = params.historyByStudent[studentKey]?.allJoins;
+    for (const join of listStaysInMonth(joins, monthFrom, monthTo)) {
+      const cls = params.classById.get(join.classId!);
+      if (!cls) continue;
+      all.push({
+        stay: buildTuitionClassStay(cls, subjectsById, {
+          isCurrent: !join.endedOn || join.endedOn > monthTo,
+          startsOn: join.startsOn,
+        }),
+        isMember: true,
+      });
+    }
+
+    const elsewhere = new Set(
+      all.filter((s) => s.stay.gradeLevel !== targetGrade).map((s) => s.stay.classId),
+    );
+    if (elsewhere.size === 0) continue;
+
+    const graded = all.filter((s) => s.stay.gradeLevel);
+    const members = graded.filter((s) => s.isMember);
+    const home = pickTuitionHomeStay(
+      (members.length > 0 ? members : graded).map((s) => s.stay),
+      params.gradeByStudent.get(studentKey),
+    );
+    if (home && home.gradeLevel !== targetGrade) awayById.set(studentKey, home);
+    else otherGradeClassIdsByStudent.set(studentKey, elsewhere);
+  }
+  return { awayById, otherGradeClassIdsByStudent };
+}
+
 export function formatAccountingListHeading(
   gradeLevel: string,
   classFilterLabel?: string | null,
@@ -765,6 +922,7 @@ export function extractStudentClassJoinHistory(student: ServerStudentRecord | nu
   const validEnrollments = student.enrollments
     .filter((e) => e && String(e.endReason ?? '').toUpperCase() !== 'CANCELLED')
     .map((e) => ({
+      enrollmentId: toIdKey(e.id) || '',
       classId: toIdKey(e.classId) || '',
       className: (e.className || '').trim(),
       subjectId: toIdKey(e.subjectId) || '',
@@ -797,6 +955,7 @@ export function extractStudentClassJoinHistory(student: ServerStudentRecord | nu
       fromClassName: matchedTransferFrom?.className || undefined,
       className: enr.className || undefined,
       classId: enr.classId || undefined,
+      enrollmentId: enr.enrollmentId || undefined,
       endedOn: enr.endedOn || undefined,
       endReason: enr.endReason || undefined,
       subjectId: enr.subjectId || undefined,
@@ -1403,6 +1562,8 @@ export function countEarlierStaySessionsInMonth(params: {
   excludedKeys?: Set<string> | null;
   movedInDates?: string[] | null;
   fallbackCalendarSessions?: CalendarSessionItem[] | null;
+  /** Also count stays that have not ended (classes no other step counts) */
+  includeOpenStays?: boolean;
 }): { sessions: number; stays: Array<{ from: string; to: string }> } {
   let earliestStartIso = params.countedStartIso;
   let sessions = 0;
@@ -1410,7 +1571,12 @@ export function countEarlierStaySessionsInMonth(params: {
   if (!earliestStartIso) return { sessions, stays };
 
   const earlierStays = (params.joins ?? [])
-    .filter((j) => j.classId === params.classId && j.endedOn && j.startsOn < params.countedStartIso)
+    .filter(
+      (j) =>
+        j.classId === params.classId &&
+        (j.endedOn || params.includeOpenStays) &&
+        j.startsOn < params.countedStartIso,
+    )
     .sort((a, b) => b.startsOn.localeCompare(a.startsOn));
 
   for (const stay of earlierStays) {
