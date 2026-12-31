@@ -89,6 +89,8 @@ import {
   pickTuitionHomeStay,
   resolveTuitionPlacements,
   listStaysInMonth,
+  listParallelClasses,
+  formatParallelClasses,
   listAttendedSessionDatesInMonth,
   listClosedClassStays,
   normalizeGradeLevel,
@@ -127,11 +129,12 @@ import type {
 import type { AuthUser, Branch } from '../types/report';
 import {
   AccountingAttendancePanel,
+  ParallelClassList,
   buildAttendedBillingRows,
   convertAttendedBillingToLedgerRows,
   type AttendedBillingSortMode,
 } from './AccountingAttendancePanel';
-import type { TuitionClassStay } from '../lib/accountingLogic';
+import type { ParallelClass, TuitionClassStay } from '../lib/accountingLogic';
 
 interface AccountingViewProps {
   user: AuthUser;
@@ -281,7 +284,9 @@ export function AccountingView({
   const [otherGradeStudents, setOtherGradeStudents] = useState<{
     scope: string;
     byId: Map<string, TuitionClassStay>;
-  }>({ scope: '', byId: new Map() });
+    /** Classes of other grades the students billed here were also seen in */
+    classIdsById: Map<string, Set<string>>;
+  }>({ scope: '', byId: new Map(), classIdsById: new Map() });
   const [stoppedInfoByStudent, setStoppedInfoByStudent] = useState<Record<string, StudentStoppedInfo>>(
     {},
   );
@@ -961,7 +966,7 @@ export function AccountingView({
       const id = idsByName.get(name);
       homeByName.set(name, (id && homeById.get(id)) || pickTuitionHomeStay(stays)!.classId);
     }
-    return { staysById, homeById, homeByName };
+    return { staysById, homeById, homeByName, idsByName };
   }, [mathClassRosters, selectedGradeClasses, branchSubjectsById, classStartFallbackByClass]);
 
   const homeClassOf = useCallback(
@@ -1079,6 +1084,46 @@ export function AccountingView({
     homeClassLookup,
     anchorRootClassIdSet,
   ]);
+
+  const activeClassById = useMemo(
+    () => new Map(branchActiveClasses.map((cls) => [toIdKey(cls.id) || '', cls])),
+    [branchActiveClasses],
+  );
+
+  const parallelClassesOf = useCallback(
+    (studentKey: string, fullName: string): ParallelClass[] => {
+      const id = homeClassLookup.staysById.has(studentKey)
+        ? studentKey
+        : homeClassLookup.idsByName.get(normalizeNameKey(fullName)) ?? studentKey;
+      const { from, to } = getMonthDateBounds(yearMonth);
+      const seenIn: Array<{ cls: ServerClass; isCurrent: boolean }> = [];
+      for (const stay of homeClassLookup.staysById.get(id) ?? []) {
+        const cls = activeClassById.get(stay.classId);
+        if (cls) seenIn.push({ cls, isCurrent: stay.isCurrent });
+      }
+      if (otherGradeStudents.scope === ledgerScope) {
+        for (const classId of otherGradeStudents.classIdsById.get(id) ?? []) {
+          const cls = activeClassById.get(classId);
+          if (cls) seenIn.push({ cls, isCurrent: false });
+        }
+      }
+      return listParallelClasses({
+        joins: classJoinHistoryByStudent[id]?.allJoins,
+        seenIn,
+        classById: activeClassById,
+        monthFrom: from,
+        monthTo: to,
+      });
+    },
+    [
+      homeClassLookup,
+      yearMonth,
+      activeClassById,
+      otherGradeStudents,
+      ledgerScope,
+      classJoinHistoryByStudent,
+    ],
+  );
 
   const scopedFallbackClassStarts = useMemo(() => {
     if (selectedMathClassId !== 'all' && selectedMathClassId !== '__non_math__') {
@@ -1242,6 +1287,13 @@ export function AccountingView({
   // Sync export data up to App header CTA (respects active task, class filter & active sort order)
   const exportPayload = useMemo<AccountingExportInput | null>(() => {
     if (!selectedBranchId) return null;
+    const describeParallelClasses = (list: Array<{ studentKey: string; fullName: string }>) =>
+      Object.fromEntries(
+        list.map((r) => [
+          r.studentKey,
+          formatParallelClasses(parallelClassesOf(r.studentKey, r.fullName)),
+        ]),
+      );
 
     if (accountingTask === 'attended_billing') {
       const targetBillingRows = attendanceOnlyWithSessions
@@ -1256,6 +1308,7 @@ export function AccountingView({
         highlightMissingPhone: config.highlightMissingPhone,
         subjectLabels,
         classFilterLabel: activeClassFilterLabel,
+        parallelClassesByStudent: describeParallelClasses(targetBillingRows),
         headingSuffix: `TÍNH THEO BUỔI ĐÃ HỌC ĐẾN ${formatDisplayDate(attendanceCutoffDate)}`,
         filenamePrefix: 'Ke_toan_Da_hoc',
       };
@@ -1270,6 +1323,7 @@ export function AccountingView({
       highlightMissingPhone: config.highlightMissingPhone,
       subjectLabels,
       classFilterLabel: activeClassFilterLabel,
+      parallelClassesByStudent: describeParallelClasses(sortedClassScopedRows),
     };
   }, [
     selectedBranchId,
@@ -1285,6 +1339,7 @@ export function AccountingView({
     config.highlightMissingPhone,
     subjectLabels,
     activeClassFilterLabel,
+    parallelClassesOf,
   ]);
 
   useEffect(() => {
@@ -2111,7 +2166,11 @@ export function AccountingView({
         monthFrom: from,
         monthTo: to,
       });
-      setOtherGradeStudents({ scope: ledgerScope, byId: awayById });
+      setOtherGradeStudents({
+        scope: ledgerScope,
+        byId: awayById,
+        classIdsById: otherGradeClassIdsByStudent,
+      });
 
       // Students whose counted stay starts after the 1st may have an earlier stay in the same class
       const midMonthStays = Array.from(countedStays.values()).filter((s) => s.startIso > from);
@@ -3263,7 +3322,11 @@ export function AccountingView({
         monthFrom,
         monthTo,
       });
-      setOtherGradeStudents({ scope: ledgerScope, byId: awayById });
+      setOtherGradeStudents({
+        scope: ledgerScope,
+        byId: awayById,
+        classIdsById: otherGradeClassIdsByStudent,
+      });
       const closedClasses = new Map<string, { cls: ServerClass; studentIds: Set<string> }>();
       for (const stId of attendedStudentIds) {
         if (failedHistoryIds.includes(stId) || awayById.has(stId)) continue;
@@ -4487,6 +4550,7 @@ export function AccountingView({
           config={config}
           snapshot={attendanceSnapshot}
           billingRows={attendedBillingRows}
+          parallelClassesOf={parallelClassesOf}
           cutoffDate={attendanceCutoffDate}
           onCutoffDateChange={setAttendanceCutoffDate}
           includeMakeup={attendanceIncludeMakeup}
@@ -4563,7 +4627,7 @@ export function AccountingView({
                   {/* Row 1 */}
                   <tr>
                     <th
-                      colSpan={5}
+                      colSpan={6}
                       rowSpan={2}
                       className="border-r border-b border-slate-500 px-3 py-2 text-center font-bold text-sm bg-white whitespace-nowrap"
                     >
@@ -4625,6 +4689,12 @@ export function AccountingView({
                       className="border-r border-b border-slate-500 px-1.5 py-1 text-center font-bold min-w-[96px]"
                     >
                       Ngày nhập học
+                    </th>
+                    <th
+                      rowSpan={3}
+                      className="border-r border-b border-slate-500 px-1.5 py-1 text-center font-bold min-w-[104px]"
+                    >
+                      Lớp học song song
                     </th>
                     {SLOT_KEYS.map((slotKey) => (
                       <th
@@ -4714,7 +4784,7 @@ export function AccountingView({
                   {visibleRows.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={23}
+                        colSpan={24}
                         className="px-4 py-10 text-center font-sans text-xs text-slate-500 bg-slate-50/40"
                       >
                         <div className="flex flex-col items-center gap-2">
@@ -4928,6 +4998,15 @@ export function AccountingView({
                               </td>
                             );
                           })()}
+
+                          <td
+                            rowSpan={2}
+                            className="border-r border-b border-slate-400 px-1.5 py-0.5 text-center align-middle"
+                          >
+                            <ParallelClassList
+                              classes={parallelClassesOf(row.studentKey, row.fullName)}
+                            />
+                          </td>
 
                           {/* 4 Subjects: Toán, Hoá học, Vật Lý, Tiếng Anh */}
                           {(

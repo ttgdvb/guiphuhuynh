@@ -21,9 +21,12 @@ import {
   formatJoinDateDisplay,
   formatMonthHeading,
   formatNumberDisplay,
+  formatParallelClasses,
+  getParallelClassTag,
   isJoinedInYearMonth,
   normalizeNameKey,
   parseJoinDateToIso,
+  type ParallelClass,
 } from '../lib/accountingLogic';
 import { formatDisplayDate, getTodayVietnamDate } from '../lib/reportLogic';
 import type {
@@ -371,6 +374,23 @@ function formatBreakdownMini(
   return parts.join('·');
 }
 
+/** Classes a student studies in at the same time, one per line */
+export function ParallelClassList({ classes }: { classes: ParallelClass[] }) {
+  return (
+    <>
+      {classes.map((cls) => {
+        const tag = getParallelClassTag(cls);
+        return (
+          <div key={cls.classId} className="whitespace-nowrap font-sans text-[11px] leading-snug">
+            <span className="font-semibold text-slate-900">{cls.className}</span>
+            {tag && <span className="text-slate-600"> ({tag})</span>}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 interface AccountingAttendancePanelProps {
   branchSelected: boolean;
   branchName: string;
@@ -381,6 +401,7 @@ interface AccountingAttendancePanelProps {
   config: AccountingBranchConfig;
   snapshot: AccountingAttendanceSnapshot | null;
   billingRows: AttendedBillingRow[];
+  parallelClassesOf: (studentKey: string, fullName: string) => ParallelClass[];
   cutoffDate: string;
   onCutoffDateChange: (nextDate: string) => void;
   includeMakeup: boolean;
@@ -410,6 +431,7 @@ export function AccountingAttendancePanel({
   config,
   snapshot,
   billingRows,
+  parallelClassesOf,
   cutoffDate,
   onCutoffDateChange,
   includeMakeup,
@@ -538,6 +560,7 @@ export function AccountingAttendancePanel({
           totalSupplementary: r.totalSupplementary,
           note: r.note,
           detailNote: details.join(' | '),
+          parallelClasses: formatParallelClasses(parallelClassesOf(r.studentKey, r.fullName)),
         };
       });
 
@@ -855,6 +878,12 @@ export function AccountingAttendancePanel({
                 >
                   Ngày nhập học
                 </th>
+                <th
+                  rowSpan={2}
+                  className="px-2 py-2 text-center font-semibold min-w-[104px] border-r border-slate-200"
+                >
+                  Lớp học song song
+                </th>
                 {SLOT_KEYS.map((slotKey) => {
                   const unitPrice = getUnitPriceForSlot(config, slotKey);
                   return (
@@ -929,7 +958,7 @@ export function AccountingAttendancePanel({
               {filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={includeOldDebt ? 17 : 15}
+                    colSpan={includeOldDebt ? 18 : 16}
                     className="px-4 py-10 text-center text-slate-500"
                   >
                     Chưa có học sinh nào khớp bộ lọc trong khoảng thời gian này.
@@ -996,6 +1025,11 @@ export function AccountingAttendancePanel({
                             {classJoinBadge.text}
                           </div>
                         )}
+                      </td>
+                      <td className="px-2 py-2 text-center border-r border-slate-200">
+                        <ParallelClassList
+                          classes={parallelClassesOf(row.studentKey, row.fullName)}
+                        />
                       </td>
 
                       {SLOT_KEYS.map((slotKey) => {
@@ -1112,7 +1146,7 @@ export function AccountingAttendancePanel({
             {filteredRows.length > 0 && (
               <tfoot className="sticky bottom-0 bg-slate-100 border-t-2 border-slate-300 font-semibold text-slate-900">
                 <tr>
-                  <td colSpan={3} className="px-3 py-2.5 text-left border-r border-slate-200">
+                  <td colSpan={4} className="px-3 py-2.5 text-left border-r border-slate-200">
                     Tổng cộng ({summary.studentsWithAttendance}/{filteredRows.length} HS đã đi học)
                   </td>
                   {SLOT_KEYS.map((slotKey) => (

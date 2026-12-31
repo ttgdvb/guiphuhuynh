@@ -404,6 +404,105 @@ export function resolveTuitionPlacements(params: {
   return { awayById, otherGradeClassIdsByStudent };
 }
 
+export interface ParallelClass {
+  classId: string;
+  className: string;
+  isCatchup: boolean;
+  /** Attended without being enrolled */
+  isGuest: boolean;
+}
+
+/**
+ * Lists the classes of one subject a student studied in AT THE SAME TIME during the month.
+ * Moving from one class to another is not parallel study, so such a pair is left out.
+ */
+export function listParallelClasses(params: {
+  joins: StudentClassJoinInfo[] | null | undefined;
+  /** Classes whose roster or attendance register lists the student this month */
+  seenIn: Array<{ cls: ServerClass; isCurrent: boolean }>;
+  classById: Map<string, ServerClass>;
+  monthFrom: string;
+  monthTo: string;
+}): ParallelClass[] {
+  const { monthFrom, monthTo } = params;
+  const OPEN_END = '9999-12-31';
+  type Stay = ParallelClass & { subject: string; start: string; end: string };
+  const toStay = (cls: ServerClass, start: string, end: string, isGuest: boolean): Stay => ({
+    classId: toIdKey(cls.id) || '',
+    className: cls.name,
+    isCatchup: isCatchupServerClass(cls),
+    isGuest,
+    subject: toIdKey(cls.subjectId) || normalizeNameKey(cls.subjectName || ''),
+    start,
+    end,
+  });
+
+  const joins = listStaysInMonth(params.joins, monthFrom, monthTo);
+  const stays = joins.map((join) =>
+    toStay(
+      params.classById.get(join.classId!) ?? {
+        id: join.classId!,
+        name: join.className || join.classId!,
+        subjectId: join.subjectId,
+        subjectName: join.subjectName,
+      },
+      join.startsOn,
+      join.endedOn || OPEN_END,
+      false,
+    ),
+  );
+  const enrolledIds = new Set(stays.map((s) => s.classId));
+  for (const { cls, isCurrent } of params.seenIn) {
+    if (enrolledIds.has(toIdKey(cls.id) || '')) continue;
+    // Without the enrollment history a past class cannot be told apart from a class change
+    if (!isCurrent && joins.length === 0) continue;
+    stays.push(toStay(cls, '', OPEN_END, !isCurrent));
+  }
+
+  const result = new Map<string, ParallelClass>();
+  for (const a of stays) {
+    const isParallel = stays.some((b) => {
+      if (b.classId === a.classId || !a.subject || b.subject !== a.subject) return false;
+      const start = a.start > b.start ? a.start : b.start;
+      const end = a.end < b.end ? a.end : b.end;
+      return start < end && start <= monthTo && end > monthFrom;
+    });
+    if (isParallel && !result.has(a.classId)) {
+      result.set(a.classId, {
+        classId: a.classId,
+        className: a.className,
+        isCatchup: a.isCatchup,
+        isGuest: a.isGuest,
+      });
+    }
+  }
+  return Array.from(result.values()).sort(
+    (a, b) =>
+      Number(a.isCatchup) - Number(b.isCatchup) ||
+      Number(a.isGuest) - Number(b.isGuest) ||
+      a.className.localeCompare(b.className, 'vi', { numeric: true }),
+  );
+}
+
+/** Short tag shown next to a parallel class name, empty for an ordinary main class */
+export function getParallelClassTag(cls: ParallelClass): string {
+  return [
+    cls.isCatchup && !cls.className.normalize('NFC').toLowerCase().includes('đuổi') ? 'đuổi' : '',
+    cls.isGuest ? 'học ghé' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+export function formatParallelClasses(classes: ParallelClass[]): string {
+  return classes
+    .map((cls) => {
+      const tag = getParallelClassTag(cls);
+      return tag ? `${cls.className} (${tag})` : cls.className;
+    })
+    .join(' + ');
+}
+
 export function formatAccountingListHeading(
   gradeLevel: string,
   classFilterLabel?: string | null,

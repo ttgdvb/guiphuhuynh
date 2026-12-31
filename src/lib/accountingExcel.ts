@@ -65,6 +65,8 @@ export interface AccountingExportInput {
   highlightMissingPhone: boolean;
   subjectLabels?: AccountingSubjectLabels;
   classFilterLabel?: string;
+  /** Classes studied in parallel, per `studentKey` (e.g. "3A1 + 3Đ1 (đuổi)") */
+  parallelClassesByStudent?: Record<string, string>;
   /** Optional suffix displayed on E1 (e.g. "TÍNH THEO BUỔI ĐÃ HỌC ĐẾN 15/04/2026") */
   headingSuffix?: string;
   /** Optional filename prefix (defaults to "Ke_toan") */
@@ -110,11 +112,13 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     },
   });
 
-  // Merge exact 5-row header structure (22 columns A..V with Ngày nhập học at col E)
+  // Merge exact 5-row header structure (22 columns A..V with Ngày nhập học at col E).
+  // Col W (parallel classes) comes last so the file can still be imported by column position.
+  const LAST_COL = 23;
   ws.mergeCells('A1:E2');
-  ws.mergeCells('F1:V1');
+  ws.mergeCells('F1:W1');
   ws.mergeCells('F2:Q2');
-  ws.mergeCells('R2:V2');
+  ws.mergeCells('R2:W2');
 
   ws.mergeCells('A3:A5');
   ws.mergeCells('B3:B5');
@@ -131,6 +135,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   ws.mergeCells('T3:T5');
   ws.mergeCells('U3:U5');
   ws.mergeCells('V3:V5');
+  ws.mergeCells('W3:W5');
 
   ws.mergeCells('F4:G4');
   ws.mergeCells('H4:H5');
@@ -170,6 +175,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   ws.getCell('T3').value = 'Người thu';
   ws.getCell('U3').value = 'Người nộp';
   ws.getCell('V3').value = 'Ghi chú';
+  ws.getCell('W3').value = 'Lớp học song song';
 
   ws.getCell('F4').value = monthHeading;
   ws.getCell('H4').value = 'Nợ cũ';
@@ -191,10 +197,10 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     ws.getCell(aCell).value = 'Số tiền';
   }
 
-  // Style all header cells (rows 1..5, cols 1..22)
+  // Style all header cells
   const oldDebtHeaderCols = new Set([8, 11, 14, 17]);
   for (let r = 1; r <= 5; r++) {
-    for (let c = 1; c <= 22; c++) {
+    for (let c = 1; c <= LAST_COL; c++) {
       const cell = ws.getCell(r, c);
       cell.font = {
         name: FONT_NAME,
@@ -236,7 +242,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
       'I', 'J', 'K',
       'L', 'M', 'N',
       'O', 'P', 'Q',
-      'R', 'S', 'T', 'U', 'V',
+      'R', 'S', 'T', 'U', 'V', 'W',
     ];
     for (const colLetter of verticalMergeCols) {
       ws.mergeCells(`${colLetter}${r1}:${colLetter}${r2}`);
@@ -280,11 +286,12 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     ws.getCell(`T${r1}`).value = row.collector || '';
     ws.getCell(`U${r1}`).value = row.payer || '';
     ws.getCell(`V${r1}`).value = row.note || '';
+    ws.getCell(`W${r1}`).value = input.parallelClassesByStudent?.[row.studentKey] || '';
 
     // Apply formatting and borders on both r1 and r2
     for (let r = r1; r <= r2; r++) {
       ws.getRow(r).height = 20;
-      for (let c = 1; c <= 22; c++) {
+      for (let c = 1; c <= LAST_COL; c++) {
         const cell = ws.getCell(r, c);
         cell.font = {
           name: FONT_NAME,
@@ -296,7 +303,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
         cell.alignment = {
           horizontal: c === 2 ? 'left' : c === 4 ? 'left' : 'center',
           vertical: 'middle',
-          wrapText: c === 2 || c === 20 || c === 21 || c === 22,
+          wrapText: c === 2 || c >= 20,
         };
 
         if (oldDebtHeaderCols.has(c)) {
@@ -350,7 +357,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
   }
 
   ws.getRow(totalRowNum).height = 24;
-  for (let c = 1; c <= 22; c++) {
+  for (let c = 1; c <= LAST_COL; c++) {
     const cell = ws.getCell(totalRowNum, c);
     cell.font = {
       name: FONT_NAME,
@@ -391,6 +398,7 @@ export async function exportAccountingToExcel(input: AccountingExportInput): Pro
     { width: 14 }, // T: Người thu
     { width: 14 }, // U: Người nộp
     { width: 11 }, // V: Ghi chú
+    { width: 20 }, // W: Lớp học song song
   ];
 
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
@@ -725,6 +733,7 @@ export interface AttendedSessionsExportRow {
   totalSupplementary: number;
   note: string;
   detailNote: string;
+  parallelClasses: string;
 }
 
 export async function exportAttendedSessionsToExcel(input: {
@@ -770,8 +779,8 @@ export async function exportAttendedSessionsToExcel(input: {
     },
   });
 
-  const lastColLetter = input.includeOldDebt ? 'U' : 'S';
-  const totalCols = input.includeOldDebt ? 21 : 19;
+  const lastColLetter = input.includeOldDebt ? 'V' : 'T';
+  const totalCols = input.includeOldDebt ? 22 : 20;
 
   ws.mergeCells(`A1:${lastColLetter}1`);
   ws.getCell('A1').value = `${formatAccountingListHeading(input.gradeLevel, input.classFilterLabel)} — TÍNH HỌC PHÍ THEO SỐ BUỔI ĐÃ HỌC ĐẾN ${input.cutoffDateDisplay}`;
@@ -830,7 +839,7 @@ export async function exportAttendedSessionsToExcel(input: {
     colOffset = 17; // Q = 17
   }
 
-  const tailHeaders = ['Nghỉ P', 'Nghỉ K', 'Tăng cường', 'Ghi chú / %', 'Chi tiết điểm danh'];
+  const tailHeaders = ['Nghỉ P', 'Nghỉ K', 'Tăng cường', 'Ghi chú / %', 'Chi tiết điểm danh', 'Lớp học song song'];
   tailHeaders.forEach((label, idx) => {
     const colNum = colOffset + idx;
     ws.mergeCells(4, colNum, 5, colNum);
@@ -913,6 +922,7 @@ export async function exportAttendedSessionsToExcel(input: {
       row.totalSupplementary || null,
       row.note || '',
       row.detailNote || '',
+      row.parallelClasses || '',
     );
 
     baseValues.forEach((val, cIdx) => {
@@ -940,9 +950,9 @@ export async function exportAttendedSessionsToExcel(input: {
       };
       cell.alignment = {
         horizontal:
-          colNum === 2 || colNum === 3 || colNum === totalCols ? 'left' : 'center',
+          colNum === 2 || colNum === 3 || colNum >= totalCols - 1 ? 'left' : 'center',
         vertical: 'middle',
-        wrapText: colNum === 2 || colNum === 3 || colNum === totalCols,
+        wrapText: colNum === 2 || colNum === 3 || colNum >= totalCols - 1,
       };
       cell.border = FULL_BORDERS;
       if (input.includeOldDebt && colNum === 15) {
@@ -1007,6 +1017,7 @@ export async function exportAttendedSessionsToExcel(input: {
         { width: 10 }, // S: Tăng cường
         { width: 12 }, // T: Ghi chú
         { width: 28 }, // U: Chi tiết điểm danh
+        { width: 20 }, // V: Lớp học song song
       ]
     : [
         { width: 5.5 }, // A: STT
@@ -1028,6 +1039,7 @@ export async function exportAttendedSessionsToExcel(input: {
         { width: 10 }, // Q: Tăng cường
         { width: 12 }, // R: Ghi chú
         { width: 28 }, // S: Chi tiết điểm danh
+        { width: 20 }, // T: Lớp học song song
       ];
 
   const safeBranch = sanitizeSegment(input.branchName) || 'Co_so';
